@@ -260,6 +260,10 @@ impl NsfwDetector {
             }
         }
 
+        if let Some(local) = Self::local_model(model_type.filename()) {
+            return Ok((local, model_type));
+        }
+
         let cache_dir = Self::cache_dir()?;
         let cached = cache_dir.join(model_type.filename());
         if cached.exists() {
@@ -273,10 +277,18 @@ impl NsfwDetector {
             }
         }
 
-        let url = Self::maybe_mirror_url(model_type.github_url());
-        info!("Downloading model from {}", url);
-        Self::download_model(&url, &cached)?;
-        Ok((cached, model_type))
+        let mut last_err = None;
+        for url in model_type.github_urls() {
+            let url = Self::maybe_mirror_url(url);
+            info!("Downloading model from {}", url);
+            match Self::download_model(&url, &cached) {
+                Ok(()) => return Ok((cached, model_type)),
+                Err(e) => last_err = Some(e),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| {
+            NsfwError::DownloadError("no model download URL configured".into())
+        }))
     }
 
     fn cache_base() -> PathBuf {
@@ -297,6 +309,21 @@ impl NsfwDetector {
 
     fn legacy_nsfwpy_cache() -> Result<PathBuf, NsfwError> {
         Ok(Self::cache_base().join("nsfwpy"))
+    }
+
+    fn local_model(filename: &str) -> Option<PathBuf> {
+        let mut candidates = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidates.push(dir.join("model").join(filename));
+                candidates.push(dir.join(filename));
+            }
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            candidates.push(cwd.join("model").join(filename));
+        }
+        candidates.push(PathBuf::from("model").join(filename));
+        candidates.into_iter().find(|p| p.is_file())
     }
 
     fn maybe_mirror_url(original: &str) -> String {

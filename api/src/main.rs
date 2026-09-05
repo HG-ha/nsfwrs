@@ -1,4 +1,4 @@
-use nsfwrs_core::{Device, ModelType};
+use nsfwrs::{Device, ModelType};
 
 fn env_first(keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|k| std::env::var(k).ok())

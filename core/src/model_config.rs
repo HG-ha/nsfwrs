@@ -30,10 +30,23 @@ impl ModelType {
     }
 
     pub fn github_url(&self) -> &'static str {
+        self.github_urls()[0]
+    }
+
+    pub fn github_urls(&self) -> &'static [&'static str] {
         match self {
-            Self::D => "https://github.com/HG-ha/nsfwpy/raw/main/model/model.onnx",
-            Self::M2 => "https://github.com/HG-ha/nsfwpy/raw/main/model/m2model.onnx",
-            Self::I3 => "https://github.com/HG-ha/nsfwpy/raw/main/model/i3model.onnx",
+            Self::D => &[
+                "https://github.com/HG-ha/nsfwrs/raw/main/model/model.onnx",
+                "https://github.com/HG-ha/nsfwpy/raw/main/model/model.onnx",
+            ],
+            Self::M2 => &[
+                "https://github.com/HG-ha/nsfwrs/raw/main/model/m2model.onnx",
+                "https://github.com/HG-ha/nsfwpy/raw/main/model/m2model.onnx",
+            ],
+            Self::I3 => &[
+                "https://github.com/HG-ha/nsfwrs/raw/main/model/i3model.onnx",
+                "https://github.com/HG-ha/nsfwpy/raw/main/model/i3model.onnx",
+            ],
         }
     }
 

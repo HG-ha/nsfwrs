@@ -1,9 +1,9 @@
 [package]
-name = "nsfwrs-core"
+name = "nsfwrs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "NSFW content detection core library based on ONNX Runtime"
+description = "NSFW content detection library based on ONNX Runtime"
 
 [features]
 default = ["cpu"]

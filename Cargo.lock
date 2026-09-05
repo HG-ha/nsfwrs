@@ -972,32 +972,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "nsfwrs-api"
-version = "0.1.5"
-dependencies = [
- "axum",
- "nsfwrs-core",
- "serde",
- "serde_json",
- "tokio",
- "tower-http",
- "tracing",
-]
-
-[[package]]
-name = "nsfwrs-cli"
-version = "0.1.5"
-dependencies = [
- "clap",
- "nsfwrs-api",
- "nsfwrs-core",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "nsfwrs-core"
-version = "0.1.5"
+name = "nsfwrs"
+version = "0.1.6"
 dependencies = [
  "dirs",
  "fast_image_resize",
@@ -1012,6 +988,30 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.20",
  "tracing",
+]
+
+[[package]]
+name = "nsfwrs-api"
+version = "0.1.6"
+dependencies = [
+ "axum",
+ "nsfwrs",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower-http",
+ "tracing",
+]
+
+[[package]]
+name = "nsfwrs-cli"
+version = "0.1.6"
+dependencies = [
+ "clap",
+ "nsfwrs",
+ "nsfwrs-api",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

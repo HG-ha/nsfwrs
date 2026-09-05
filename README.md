@@ -2,13 +2,13 @@
 
 Rust rewrite of [nsfwpy](https://github.com/HG-ha/nsfwpy): NSFW image/video classification with ONNX Runtime.
 
-Program name: `nsfwrs`. Models are **not** bundled; they download on first run from nsfwpy:
+Program name: `nsfwrs`. Models live in `model/` (Git LFS) and are **not** packed into the executable. Resolution order: `--model` / env, `./model` next to the cwd or binary, local cache, then download:
 
-- https://github.com/HG-ha/nsfwpy/raw/main/model/model.onnx
-- https://github.com/HG-ha/nsfwpy/raw/main/model/m2model.onnx
-- https://github.com/HG-ha/nsfwpy/raw/main/model/i3model.onnx
+- https://github.com/HG-ha/nsfwrs/raw/main/model/model.onnx
+- https://github.com/HG-ha/nsfwrs/raw/main/model/m2model.onnx
+- https://github.com/HG-ha/nsfwrs/raw/main/model/i3model.onnx
 
-Cache directory: `%LOCALAPPDATA%\nsfwrs` (Windows) or `~/.cache/nsfwrs`. If an existing nsfwpy cache is present, it is reused.
+If the nsfwrs URL is unavailable, it falls back to the same files on [nsfwpy](https://github.com/HG-ha/nsfwpy). Cache directory: `%LOCALAPPDATA%\nsfwrs` (Windows) or `~/.cache/nsfwrs`. An existing nsfwpy cache is reused.
 
 ## Build
 
@@ -24,10 +24,32 @@ cargo build -p nsfwrs-cli --release --no-default-features --features gpu
 
 Windows one-file packages: `build.bat` → `dist\cpu\nsfwrs-cpu.exe`, `dist\gpu\nsfwrs-gpu.exe`.
 
-## Usage
+Linux CPU package: `build.sh` → `dist/cpu/nsfwrs` (downloads official ONNX Runtime 1.20.1 if `libonnxruntime.so` is missing).
+
+Push to `main` or tag `v*` runs `.github/workflows/build_release.yml`: Windows CPU/GPU and Linux CPU artifacts; tags also create a GitHub Release.
+
+## Library
+
+```toml
+[dependencies]
+nsfwrs = { git = "https://github.com/HG-ha/nsfwrs" }
+```
+
+```rust
+use nsfwrs::{Device, ModelType, NsfwDetector};
+
+fn main() -> Result<(), nsfwrs::NsfwError> {
+    let detector = NsfwDetector::new(None, ModelType::D, Device::Auto)?;
+    let result = detector.predict_image("photo.jpg")?;
+    println!("{:?}", result);
+    Ok(())
+}
+```
+
+## CLI
 
 ```bat
-nsfwrs --input image.jpg
+nsfwrs image.jpg
 nsfwrs --input video.mp4 -s 0.1 -f 100
 nsfwrs --web --port 8000
 ```

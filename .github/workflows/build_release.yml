@@ -1,0 +1,181 @@
+name: Build and Release Executables
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  ORT_VERSION: "1.20.1"
+
+jobs:
+  build-windows:
+    name: Build Windows x86_64 (${{ matrix.variant }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [cpu, gpu]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: win-${{ matrix.variant }}
+
+      - name: Install UPX
+        continue-on-error: true
+        run: choco install upx -y --no-progress
+
+      - name: Build
+        run: cargo build -p nsfwrs-cli --release --no-default-features --features ${{ matrix.variant }}
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $ver = $env:GITHUB_REF_NAME -replace '^v', ''
+            $name = "nsfwrs-$ver-win-x86_64-${{ matrix.variant }}.exe"
+          } else {
+            $name = "nsfwrs-latest-win-x86_64-${{ matrix.variant }}.exe"
+          }
+          Copy-Item target\release\nsfwrs.exe "dist\$name"
+          if (Get-Command upx -ErrorAction SilentlyContinue) {
+            upx --best --lzma "dist\$name"
+          }
+          Get-FileHash -Algorithm SHA256 "dist\$name" |
+            ForEach-Object { "$($_.Hash.ToLower())  $name" } |
+            Set-Content -Encoding ascii "dist\$name.sha256"
+          Get-Content "dist\$name.sha256"
+          "ASSET_NAME=$name" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nsfwrs-windows-x86_64-${{ matrix.variant }}
+          path: |
+            dist/nsfwrs-*-win-x86_64-${{ matrix.variant }}.exe
+            dist/nsfwrs-*-win-x86_64-${{ matrix.variant }}.exe.sha256
+          retention-days: 7
+
+  build-linux:
+    name: Build Linux x86_64 (cpu)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-cpu
+
+      - name: Install UPX
+        run: sudo apt-get update && sudo apt-get install -y upx-ucl
+
+      - name: Build
+        run: |
+          chmod +x build.sh
+          ./build.sh
+
+      - name: Package
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            ver="${GITHUB_REF_NAME#v}"
+            name="nsfwrs-${ver}-linux-x86_64"
+          else
+            name="nsfwrs-latest-linux-x86_64"
+          fi
+          mkdir -p dist
+          mv dist/cpu/nsfwrs "dist/${name}"
+          chmod +x "dist/${name}"
+          sha256sum "dist/${name}" > "dist/${name}.sha256"
+          cat "dist/${name}.sha256"
+          echo "ASSET_NAME=${name}" >> "$GITHUB_ENV"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nsfwrs-linux-x86_64
+          path: |
+            dist/nsfwrs-*-linux-x86_64
+            dist/nsfwrs-*-linux-x86_64.sha256
+          retention-days: 7
+
+  create-release:
+    name: Create Release
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Prepare release notes
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          cat > release_notes.md << EOF
+          # nsfwrs ${VERSION}
+
+          ## 下载
+
+          ### Windows x86_64
+          - [nsfwrs-${VERSION}-win-x86_64-cpu.exe](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/nsfwrs-${VERSION}-win-x86_64-cpu.exe)
+          - [nsfwrs-${VERSION}-win-x86_64-gpu.exe](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/nsfwrs-${VERSION}-win-x86_64-gpu.exe)（DirectML）
+
+          ### Linux x86_64
+          - [nsfwrs-${VERSION}-linux-x86_64](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/nsfwrs-${VERSION}-linux-x86_64)（CPU）
+
+          模型不打进二进制，首次运行会从 nsfwpy 仓库下载。
+
+          ## 校验
+
+          \`\`\`bash
+          sha256sum -c nsfwrs-${VERSION}-linux-x86_64.sha256
+          \`\`\`
+
+          \`\`\`powershell
+          Get-FileHash nsfwrs-${VERSION}-win-x86_64-cpu.exe -Algorithm SHA256
+          \`\`\`
+
+          ## 用法
+
+          \`\`\`bash
+          nsfwrs image.jpg
+          nsfwrs video.mp4 -s 0.1 -f 100
+          nsfwrs --web --port 8000
+          \`\`\`
+          EOF
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Release ${{ github.ref_name }}
+          body_path: release_notes.md
+          files: |
+            artifacts/nsfwrs-windows-x86_64-cpu/*
+            artifacts/nsfwrs-windows-x86_64-gpu/*
+            artifacts/nsfwrs-linux-x86_64/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

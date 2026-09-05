@@ -7,8 +7,8 @@ description = "NSFW content detection HTTP API server"
 
 [features]
 default = ["cpu"]
-cpu = ["nsfwrs-core/cpu"]
-gpu = ["nsfwrs-core/gpu"]
+cpu = ["nsfwrs/cpu"]
+gpu = ["nsfwrs/gpu"]
 
 [lib]
 name = "nsfwrs_api"
@@ -19,7 +19,7 @@ name = "nsfwrs-server"
 path = "src/main.rs"
 
 [dependencies]
-nsfwrs-core = { workspace = true }
+nsfwrs = { workspace = true }
 axum = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }

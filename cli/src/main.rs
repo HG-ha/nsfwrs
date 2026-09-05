@@ -1,11 +1,15 @@
-use clap::Parser;
-use nsfwrs_core::{Device, ModelType, NsfwDetector};
+use clap::{CommandFactory, Parser};
+use nsfwrs::{Device, ModelType, NsfwDetector};
 
 #[derive(Parser)]
-#[command(name = "nsfwrs", about = "NSFW content detection for images and videos")]
+#[command(name = "nsfwrs", version, about = "NSFW content detection for images and videos")]
 struct Cli {
-    /// Input image or video file path
-    #[arg(long, required_unless_present = "web")]
+    /// Image or video file path
+    #[arg(value_name = "FILE")]
+    file: Option<String>,
+
+    /// Image or video file path
+    #[arg(long)]
     input: Option<String>,
 
     /// Model type: d (default), m2, i3
@@ -74,7 +78,10 @@ async fn main() {
         return;
     }
 
-    let input = cli.input.expect("input is required");
+    let Some(input) = cli.input.or(cli.file) else {
+        let _ = Cli::command().print_help();
+        return;
+    };
     if !std::path::Path::new(&input).exists() {
         eprintln!("Error: 文件不存在: {}", input);
         std::process::exit(1);

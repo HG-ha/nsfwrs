@@ -7,7 +7,7 @@ use axum::{
     routing::{get, post},
     Router,
 };
-use nsfwrs_core::{Device, ModelType, NsfwDetector};
+use nsfwrs::{Device, ModelType, NsfwDetector};
 use serde_json::{json, Value};
 
 struct AppState {

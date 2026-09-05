@@ -50,9 +50,23 @@ fn main() -> Result<(), nsfwrs::NsfwError> {
 
 ```bat
 nsfwrs image.jpg
-nsfwrs --input video.mp4 -s 0.1 -f 100
+nsfwrs video.mp4 -s 0.1 -f 100
 nsfwrs --web --port 8000
 ```
+
+## Video / ffmpeg
+
+Images work with no extra tools. **Video** (`mp4` / `mkv` / `webm` / `mov` / `avi` / `wmv` / `flv`) needs **ffmpeg on `PATH`**. If it is missing, nsfwrs exits with an error and a download link.
+
+Frames are streamed from an ffmpeg pipe (RGB, already scaled to 224 or 299). One reusable buffer is ~150–260KB; raw frames are never collected in memory. Default `--max-frames` is 100.
+
+Install, then confirm `ffmpeg -version`:
+
+- Windows: `winget install ffmpeg` or [ffmpeg.org/download.html](https://ffmpeg.org/download.html)
+- Linux: `sudo apt install ffmpeg` (or your distro equivalent)
+- macOS: `brew install ffmpeg`
+
+Official builds: https://ffmpeg.org/download.html
 
 API: `POST /classify`, `POST /classify-many`, `POST /classify-video`, `GET /health`, `GET /docs`.
 

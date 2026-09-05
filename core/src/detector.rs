@@ -2,8 +2,6 @@ use std::collections::HashMap;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use image::{DynamicImage, Rgba, RgbaImage};
 use ndarray::Array4;
 use once_cell::sync::OnceCell;
@@ -17,7 +15,7 @@ use tracing::info;
 
 use crate::error::NsfwError;
 use crate::model_config::{Device, ModelType};
-use crate::preprocess::{preprocess_image, round8};
+use crate::preprocess::{preprocess_image, preprocess_rgb8, round8};
 use crate::result::{ClassifyResult, FrameScore, VideoMetadata, VideoResult};
 use crate::CATEGORIES;
 
@@ -572,6 +570,7 @@ impl NsfwDetector {
         if !p.exists() {
             return Err(NsfwError::VideoError(format!("Video not found: {}", path)));
         }
+        ensure_ffmpeg()?;
 
         let sample_rate = if sample_rate <= 0.0 || sample_rate > 1.0 {
             1.0
@@ -596,71 +595,75 @@ impl NsfwDetector {
             0.0
         };
 
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let tmp = std::env::temp_dir().join(format!(
-            "nsfwrs_frames_{}_{}",
-            std::process::id(),
-            unique
-        ));
-        std::fs::create_dir_all(&tmp).map_err(|e| NsfwError::VideoError(e.to_string()))?;
-
+        // Bound memory: ffmpeg scales to model size, we reuse one RGB buffer,
+        // and never collect raw frames. 224^2*3 ≈ 150KB; 299^2*3 ≈ 260KB.
+        let dim = self.image_dim;
+        let frame_len = dim as usize * dim as usize * 3;
+        let vf = format!(
+            "select=not(mod(n\\,{})),scale={}:{}:flags=bicubic",
+            interval, dim, dim
+        );
         let mut extract = std::process::Command::new("ffmpeg");
         extract
-            .args(["-i", path])
-            .args(["-vf", &format!("select=not(mod(n\\,{}))", interval)])
-            .args(["-vsync", "vfr"]);
+            .args(["-hide_banner", "-loglevel", "error", "-i", path])
+            .args(["-vf", &vf])
+            .args(["-vsync", "vfr", "-an", "-f", "rawvideo", "-pix_fmt", "rgb24"]);
         if let Some(max_f) = max_frames {
             extract.args(["-frames:v", &max_f.to_string()]);
         }
-        let status = extract
-            .args(["-q:v", "2", "-y"])
-            .arg(tmp.join("frame_%04d.jpg"))
-            .stdout(std::process::Stdio::null())
+        let mut child = extract
+            .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
-            .status()
-            .map_err(|e| NsfwError::VideoError(format!("ffmpeg failed: {}", e)))?;
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .map_err(map_ffmpeg_spawn_error)?;
+        let mut stdout = child.stdout.take().ok_or_else(|| {
+            NsfwError::VideoError("failed to open ffmpeg stdout pipe".into())
+        })?;
 
-        if !status.success() {
-            let _ = std::fs::remove_dir_all(&tmp);
-            return Err(NsfwError::VideoError(
-                "ffmpeg extraction failed. Is ffmpeg installed?".into(),
-            ));
-        }
-
-        let mut entries: Vec<_> = std::fs::read_dir(&tmp)
-            .map_err(|e| NsfwError::VideoError(e.to_string()))?
-            .filter_map(|e| e.ok())
-            .filter(|e| e.path().extension().map(|ext| ext == "jpg").unwrap_or(false))
-            .collect();
-        entries.sort_by_key(|e| e.file_name());
-
+        let mut buf = vec![0u8; frame_len];
         let mut avg_probs = vec![0.0f64; CATEGORIES.len()];
         let mut frames = Vec::new();
 
-        for (i, entry) in entries.iter().enumerate() {
+        loop {
             if let Some(max_f) = max_frames {
-                if i >= max_f {
+                if frames.len() >= max_f {
                     break;
                 }
             }
-            if let Ok(img) = image::open(entry.path()) {
-                if let Ok(result) = self.predict_image_data(&img) {
-                    for (ci, cat) in CATEGORIES.iter().enumerate() {
-                        avg_probs[ci] += result.get(*cat).copied().unwrap_or(0.0);
+            match read_full_frame(&mut stdout, &mut buf) {
+                Ok(true) => {
+                    let tensor = preprocess_rgb8(dim, dim, &buf, dim);
+                    match self.run_inference(tensor) {
+                        Ok(probs) => {
+                            let result = Self::format_result_f32(&probs);
+                            for (ci, cat) in CATEGORIES.iter().enumerate() {
+                                avg_probs[ci] += result.get(*cat).copied().unwrap_or(0.0);
+                            }
+                            let frame_idx = frames.len() as f64 * interval as f64;
+                            frames.push(FrameScore {
+                                time: round8(frame_idx / fps * 100.0) / 100.0,
+                                predictions: result,
+                            });
+                        }
+                        Err(_) => continue,
                     }
-                    let frame_idx = i as f64 * interval as f64;
-                    frames.push(FrameScore {
-                        time: round8(frame_idx / fps * 100.0) / 100.0,
-                        predictions: result,
-                    });
+                }
+                Ok(false) => break,
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(e);
                 }
             }
         }
-
-        let _ = std::fs::remove_dir_all(&tmp);
+        drop(stdout);
+        if let Some(max_f) = max_frames {
+            if frames.len() >= max_f {
+                let _ = child.kill();
+            }
+        }
+        let _ = child.wait();
 
         if frames.is_empty() {
             return Err(NsfwError::VideoError("No frames could be processed".into()));
@@ -738,6 +741,59 @@ fn timezone_is_utc8() -> bool {
             || tz.contains("+08");
     }
     false
+}
+
+const FFMPEG_DOWNLOAD: &str = "https://ffmpeg.org/download.html";
+
+fn ffmpeg_required_error() -> NsfwError {
+    NsfwError::VideoError(format!(
+        "Video classification requires ffmpeg on PATH. Download it from {} , install it, then retry.",
+        FFMPEG_DOWNLOAD
+    ))
+}
+
+fn map_ffmpeg_spawn_error(err: std::io::Error) -> NsfwError {
+    if err.kind() == std::io::ErrorKind::NotFound {
+        ffmpeg_required_error()
+    } else {
+        NsfwError::VideoError(format!(
+            "Failed to run ffmpeg: {}. If it is not installed, download it from {}.",
+            err, FFMPEG_DOWNLOAD
+        ))
+    }
+}
+
+fn read_full_frame(reader: &mut impl Read, buf: &mut [u8]) -> Result<bool, NsfwError> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) if filled == 0 => return Ok(false),
+            Ok(0) => {
+                return Err(NsfwError::VideoError(
+                    "ffmpeg pipe ended in the middle of a frame".into(),
+                ));
+            }
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                return Err(NsfwError::VideoError(format!("ffmpeg pipe read failed: {}", e)));
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn ensure_ffmpeg() -> Result<(), NsfwError> {
+    match std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+    {
+        Ok(status) if status.success() => Ok(()),
+        Ok(_) => Err(ffmpeg_required_error()),
+        Err(err) => Err(map_ffmpeg_spawn_error(err)),
+    }
 }
 
 struct VideoInfo {

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::RefCell;
 
 use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
@@ -21,12 +22,19 @@ fn resize_options() -> ResizeOptions {
 pub fn preprocess_image(img: &DynamicImage, dim: u32) -> Array4<f32> {
     let rgb = img.to_rgb8();
     let (src_w, src_h) = rgb.dimensions();
+    preprocess_rgb8(src_w, src_h, &rgb, dim)
+}
+
+/// Same as [`preprocess_image`], from a tightly packed RGB8 buffer.
+pub fn preprocess_rgb8(width: u32, height: u32, rgb: &[u8], dim: u32) -> Array4<f32> {
+    let expected = width as usize * height as usize * 3;
+    debug_assert_eq!(rgb.len(), expected);
     let dim_us = dim as usize;
 
-    let resized = if src_w == dim && src_h == dim {
-        rgb.into_raw()
+    let resized = if width == dim && height == dim {
+        Cow::Borrowed(rgb)
     } else {
-        let src = FirImage::from_vec_u8(src_w, src_h, rgb.into_raw(), PixelType::U8x3)
+        let src = FirImage::from_vec_u8(width, height, rgb.to_vec(), PixelType::U8x3)
             .expect("RGB8 buffer size matches dimensions");
         let mut dst = FirImage::new(dim, dim, PixelType::U8x3);
         RESIZER.with(|resizer| {
@@ -35,7 +43,7 @@ pub fn preprocess_image(img: &DynamicImage, dim: u32) -> Array4<f32> {
                 .resize(&src, &mut dst, &resize_options())
                 .expect("SIMD resize");
         });
-        dst.buffer().to_vec()
+        Cow::Owned(dst.buffer().to_vec())
     };
 
     let mut tensor = Array4::<f32>::zeros((1, dim_us, dim_us, 3));

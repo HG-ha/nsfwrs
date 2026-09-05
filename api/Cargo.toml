@@ -1,0 +1,28 @@
+[package]
+name = "nsfwrs-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NSFW content detection HTTP API server"
+
+[features]
+default = ["cpu"]
+cpu = ["nsfwrs-core/cpu"]
+gpu = ["nsfwrs-core/gpu"]
+
+[lib]
+name = "nsfwrs_api"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nsfwrs-server"
+path = "src/main.rs"
+
+[dependencies]
+nsfwrs-core = { workspace = true }
+axum = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tower-http = { workspace = true }

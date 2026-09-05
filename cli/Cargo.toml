@@ -1,0 +1,22 @@
+[package]
+name = "nsfwrs-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NSFW content detection CLI tool"
+
+[features]
+default = ["cpu"]
+cpu = ["nsfwrs-core/cpu", "nsfwrs-api/cpu"]
+gpu = ["nsfwrs-core/gpu", "nsfwrs-api/gpu"]
+
+[[bin]]
+name = "nsfwrs"
+path = "src/main.rs"
+
+[dependencies]
+nsfwrs-core = { workspace = true }
+nsfwrs-api = { path = "../api", default-features = false }
+clap = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }

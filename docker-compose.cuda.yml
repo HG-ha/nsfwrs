@@ -2,9 +2,9 @@ services:
   nsfwrs:
     build:
       context: .
-      dockerfile: Dockerfile.spark
-    image: nsfwrs:spark-cuda13
-    container_name: nsfwrs-spark
+      dockerfile: Dockerfile.cuda
+    image: nsfwrs:cuda13
+    container_name: nsfwrs-cuda
     restart: unless-stopped
     gpus: all
     ports:

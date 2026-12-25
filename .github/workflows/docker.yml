@@ -63,13 +63,13 @@ jobs:
           - variant: cuda13
             arch: amd64
             runner: ubuntu-24.04
-            dockerfile: Dockerfile.spark
+            dockerfile: Dockerfile.cuda
             build_args: ""
             cache_mode: min
           - variant: cuda13
             arch: arm64
             runner: ubuntu-24.04-arm
-            dockerfile: Dockerfile.spark
+            dockerfile: Dockerfile.cuda
             build_args: ""
             cache_mode: min
 
@@ -251,9 +251,6 @@ jobs:
             local TAGS=("-t" "${IMAGE}:${VARIANT}" "-t" "${IMAGE}:sha-${SHA_SHORT}-${VARIANT}")
             if [ "${VARIANT}" = "cpu" ]; then
               TAGS+=("-t" "${IMAGE}:latest")
-            fi
-            if [ "${VARIANT}" = "cuda13" ]; then
-              TAGS+=("-t" "${IMAGE}:spark-cuda13")
             fi
             if [ "${REF_TYPE}" = "tag" ] && [[ "${REF_NAME}" == v* ]]; then
               local VER="${REF_NAME#v}"

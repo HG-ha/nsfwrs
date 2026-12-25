@@ -3,7 +3,7 @@
 # 如需关闭 Redis，移除 redis 服务并留空 NSFWRS_REDIS_URL（系统自动退化为 DB 5 秒版本轮询同步）。
 
 x-nsfwrs-common: &nsfwrs-common
-  image: ${NSFWRS_IMAGE:-nsfwrs:spark-cuda13}
+  image: ${NSFWRS_IMAGE:-nsfwrs:cuda13}
   restart: unless-stopped
   depends_on:
     postgres:

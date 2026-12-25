@@ -1,0 +1,45 @@
+{
+  "name": "default",
+  "display_name": "通用默认",
+  "description": "平衡精度与误杀率，适合大多数 UGC 社区；默认纯离线执行。",
+  "policy_mode": "strict_offline",
+  "thresholds": {
+    "fast_escalate": 0.1,
+    "review": 0.25,
+    "block": 0.75,
+    "demote": 0.18,
+    "mask": null,
+    "max_dhash_distance": 4
+  },
+  "actions": {
+    "pass": "pass",
+    "review": "review",
+    "block": "block",
+    "gray_zone_trusted": "review",
+    "text_review": "review",
+    "text_block": "block"
+  },
+  "wordlists": [
+    "common"
+  ],
+  "allowlists": [
+    "common"
+  ],
+  "review_policy": "flag_only",
+  "review_sla_secs": 86400,
+  "review_timeout_action": "archive",
+  "enable_regex_rules": true,
+  "block_contact_info": false,
+  "l2_enabled": true,
+  "l2_trigger": "review",
+  "l2_rubric": "Domain: general user community.\nALLOW (pass): ordinary photos, portraits, swimwear/beachwear, gym/fitness, classical art/sculptures, normal anime/cartoons, food, landscapes, text screenshots.\nREVIEW: suggestive posing, lingerie/boudoir ambiguity, partially censored or low-res borderline frames.\nBLOCK: explicit nudity/genitalia, explicit sexual acts/pornography, explicit hentai, severe graphic gore, clear illicit solicitation.",
+  "downgrade_llm_block_to_review": true,
+  "trust_adjust": {
+    "new_review_delta": -0.05,
+    "trusted_review_delta": 0.08,
+    "trusted_block_to_review": true
+  },
+  "cloud_scene": "ugc_default",
+  "cache_ttl_secs": 86400,
+  "spam_repeat_threshold": 5
+}

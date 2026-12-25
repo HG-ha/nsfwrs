@@ -1,0 +1,109 @@
+# syntax=docker/dockerfile:1
+# Multi-arch lightweight CPU image for nsfwrs (linux/amd64 and linux/arm64).
+# Statically links the official pykeio/ort ms@1.31.0 CPU runtime with SHA-256 verification
+# and embeds the Vite + React 19 + TypeScript console (zero external CDN, fully offline-ready).
+
+FROM node:22-slim AS web-builder
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/ ./
+RUN npm run build
+
+FROM ubuntu:24.04 AS builder
+ARG TARGETARCH
+ARG ENABLE_ASR=1
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH="/usr/local/cargo/bin:${PATH}"
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl build-essential pkg-config libssl-dev libopenblas-dev python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+
+# Fetch official ONNX Runtime CPU static bundle pinned from pykeio/ort v2.0.0-rc.15 dist.tsv.
+# (raw LZMA2 stream, dict_size=64 MiB)
+RUN set -eux; \
+    case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+      amd64) \
+        ORT_URL="https://cdn.pyke.io/0/pyke:ort-rs/ms@1.31.0/x86_64-unknown-linux-gnu.tar.lzma2"; \
+        ORT_SHA256="02aac0d3b4927026292088986d7a377c657c88761b1c068be217a67b35447678"; \
+        ;; \
+      arm64) \
+        ORT_URL="https://cdn.pyke.io/0/pyke:ort-rs/ms@1.31.0/aarch64-unknown-linux-gnu.tar.lzma2"; \
+        ORT_SHA256="380c1b63eedf5671e7b39e4aa0f6c377ecc351c3a7b01ae708a707e73fb54709"; \
+        ;; \
+      *) \
+        echo "Unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1; \
+        ;; \
+    esac; \
+    mkdir -p /opt/ort; \
+    curl -fsSL "${ORT_URL}" -o /tmp/ort.tar.lzma2; \
+    echo "${ORT_SHA256}  /tmp/ort.tar.lzma2" | sha256sum -c -; \
+    python3 -c 'import lzma, tarfile; dec = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=[{"id": lzma.FILTER_LZMA2, "dict_size": 1 << 26}]); f_in = open("/tmp/ort.tar.lzma2", "rb"); f_out = open("/tmp/ort.tar", "wb"); [f_out.write(dec.decompress(chunk)) for chunk in iter(lambda: f_in.read(1 << 20), b"")]; f_in.close(); f_out.close(); tarfile.open("/tmp/ort.tar").extractall("/opt/ort")'; \
+    rm -f /tmp/ort.tar.lzma2 /tmp/ort.tar; \
+    ls -lh /opt/ort
+
+WORKDIR /build
+COPY Cargo.toml Cargo.lock ./
+COPY core/Cargo.toml core/Cargo.toml
+COPY api/Cargo.toml api/Cargo.toml
+COPY cli/Cargo.toml cli/Cargo.toml
+COPY core/src core/src
+COPY api/src api/src
+COPY cli/src cli/src
+COPY --from=web-builder /web/dist web/dist
+COPY config config
+COPY LICENSE THIRD_PARTY_NOTICES.md ./
+
+ENV ORT_LIB_LOCATION=/opt/ort \
+    ORT_SKIP_DOWNLOAD=1 \
+    ORT_PREFER_DYNAMIC_LINK=0
+
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/build/target \
+    set -eux; \
+    ARCH="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    FEATURES="cpu,cluster"; \
+    FLAGS=""; \
+    if [ "${ENABLE_ASR}" = "1" ]; then \
+      FEATURES="cpu,asr,cluster"; \
+      if [ "${ARCH}" = "arm64" ]; then FLAGS="-C target-feature=+dotprod"; fi; \
+    fi; \
+    RUSTFLAGS="${FLAGS}" cargo build -p nsfwrs-cli --release --no-default-features --features "${FEATURES}"; \
+    cp /build/target/release/nsfwrs /usr/local/bin/nsfwrs-built
+
+FROM ubuntu:24.04 AS runtime
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl ffmpeg libopenblas0 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd -m -u 10001 nsfwrs \
+    && mkdir -p /data /etc/nsfwrs/config \
+    && chown -R nsfwrs:nsfwrs /data /etc/nsfwrs
+
+COPY --from=builder /usr/local/bin/nsfwrs-built /usr/local/bin/nsfwrs
+COPY --from=builder --chown=nsfwrs:nsfwrs /build/config /etc/nsfwrs/config
+COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/nsfwrs/
+
+ENV NSFWRS_OFFLINE="1" \
+    NSFWRS_VERIFY_SHA256="1" \
+    NSFWRS_DEVICE="cpu" \
+    NSFWRS_HOST="0.0.0.0" \
+    NSFWRS_PORT="18080" \
+    NSFWRS_DB_PATH="/data/nsfwrs.db" \
+    NSFWRS_EVIDENCE_DIR="/data/evidence" \
+    NSFWRS_POLICY_DIR="/etc/nsfwrs/config/profiles" \
+    NSFWRS_WORDLIST_DIR="/etc/nsfwrs/config/wordlists"
+
+USER nsfwrs
+EXPOSE 18080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD curl -sf http://127.0.0.1:18080/health >/dev/null || exit 1
+ENTRYPOINT ["/usr/local/bin/nsfwrs"]
+CMD ["--offline", "--web", "--host", "0.0.0.0", "--port", "18080"]

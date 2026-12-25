@@ -5,8 +5,14 @@ pub enum NsfwError {
     #[error("Model file not found: {0}")]
     ModelNotFound(String),
 
-    #[error("Unsupported model type: {0}. Available: d, m2, i3")]
+    #[error("Invalid model file: {0}")]
+    InvalidModel(String),
+
+    #[error("Unsupported model type: {0}. Available: d, m2, i3, marqo, freepik")]
     UnsupportedModelType(String),
+
+    #[error("Offline mode blocked network access: {0}")]
+    OfflineBlocked(String),
 
     #[error("ONNX Runtime error: {0}")]
     OrtError(String),
@@ -22,6 +28,12 @@ pub enum NsfwError {
 
     #[error("Video processing error: {0}")]
     VideoError(String),
+
+    #[error("Model config error: {0}")]
+    ConfigError(String),
+
+    #[error("Database error: {0}")]
+    DbError(String),
 
     #[error("{0}")]
     Other(String),

@@ -7,14 +7,13 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.6"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
-authors = ["HG-ha"]
 
 [workspace.dependencies]
-nsfwrs = { path = "core" }
-ort = { version = "2.0.0-rc.13", default-features = false, features = ["std", "ndarray", "load-dynamic"] }
+nsfwrs = { path = "core", default-features = false }
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "ndarray"] }
 ndarray = "0.17"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff"] }
 serde = { version = "1", features = ["derive"] }
@@ -23,10 +22,13 @@ thiserror = "2"
 tracing = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "sync", "time"] }
 axum = { version = "0.7", features = ["multipart"] }
-tower-http = { version = "0.6", features = ["cors"] }
+tower-http = { version = "0.6", features = ["cors", "compression-gzip"] }
 clap = { version = "4", features = ["derive"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 dirs = "5"
+rusqlite = { version = "0.32", features = ["bundled"] }
+aho-corasick = "1"
+regex = "1"
 
 [profile.release]
 opt-level = 3

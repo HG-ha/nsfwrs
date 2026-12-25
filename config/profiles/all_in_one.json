@@ -1,0 +1,46 @@
+{
+  "name": "all_in_one",
+  "display_name": "全词库综合",
+  "description": "拦截与复核词库合并全部词库包（*），仅启用 common 白名单避免跨领域放水。",
+  "policy_mode": "strict_offline",
+  "thresholds": {
+    "fast_escalate": 0.1,
+    "review": 0.25,
+    "block": 0.75,
+    "demote": 0.18,
+    "mask": null,
+    "max_dhash_distance": 4
+  },
+  "actions": {
+    "pass": "pass",
+    "review": "review",
+    "block": "block",
+    "gray_zone_trusted": "review",
+    "text_review": "review",
+    "text_block": "block"
+  },
+  "wordlists": [
+    "*"
+  ],
+  "allowlists": [
+    "common"
+  ],
+  "review_policy": "flag_only",
+  "audit_mode": "full",
+  "review_sla_secs": 86400,
+  "review_timeout_action": "archive",
+  "enable_regex_rules": true,
+  "block_contact_info": true,
+  "l2_enabled": true,
+  "l2_trigger": "review",
+  "l2_rubric": "Domain: comprehensive multi-pack moderation.\nALLOW (pass): ordinary everyday photos, anti-scam warnings, benign discussions.\nREVIEW: ambiguous suggestive frames, unverified URLs or contact info.\nBLOCK: explicit nudity/pornography, graphic violence, scam/gambling/cheating solicitation.",
+  "downgrade_llm_block_to_review": true,
+  "trust_adjust": {
+    "new_review_delta": -0.05,
+    "trusted_review_delta": 0.08,
+    "trusted_block_to_review": true
+  },
+  "cloud_scene": "ugc_all",
+  "cache_ttl_secs": 86400,
+  "spam_repeat_threshold": 4
+}

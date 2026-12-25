@@ -1,0 +1,47 @@
+{
+  "name": "medical",
+  "display_name": "医疗 / 科普",
+  "description": "大幅放宽解剖图示、皮肤病问诊、母婴科普图片，灰区默认遮罩而非误封。",
+  "policy_mode": "strict_offline",
+  "thresholds": {
+    "fast_escalate": 0.15,
+    "review": 0.5,
+    "block": 0.9,
+    "demote": null,
+    "mask": 0.7,
+    "max_dhash_distance": 3
+  },
+  "actions": {
+    "pass": "pass",
+    "review": "mask",
+    "block": "block",
+    "gray_zone_trusted": "mask",
+    "text_review": "review",
+    "text_block": "block"
+  },
+  "wordlists": [
+    "common",
+    "medical"
+  ],
+  "allowlists": [
+    "common",
+    "medical"
+  ],
+  "review_policy": "flag_only",
+  "review_sla_secs": 86400,
+  "review_timeout_action": "archive",
+  "enable_regex_rules": false,
+  "block_contact_info": false,
+  "l2_enabled": true,
+  "l2_trigger": "review",
+  "l2_rubric": "Domain: medical education, dermatology, and health Q&A.\nALLOW (pass): anatomical diagrams, textbook figures, X-rays, clinical dermatology photos, surgical illustrations, breastfeeding education, fitness/rehab guides.\nREVIEW: sensitive clinical photos that should be blurred/masked behind a click-through warning.\nBLOCK: sexualized/pornographic content masquerading as medical material, extreme non-medical gore.",
+  "downgrade_llm_block_to_review": true,
+  "trust_adjust": {
+    "new_review_delta": -0.05,
+    "trusted_review_delta": 0.1,
+    "trusted_block_to_review": true
+  },
+  "cloud_scene": "medical_edu",
+  "cache_ttl_secs": 86400,
+  "spam_repeat_threshold": 8
+}

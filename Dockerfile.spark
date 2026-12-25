@@ -1,0 +1,129 @@
+# syntax=docker/dockerfile:1
+# Multi-arch CUDA 13.0 / TensorRT build for NVIDIA GPUs:
+# - linux/arm64 (NVIDIA DGX Spark / GB10 sm_121 / Grace Blackwell)
+# - linux/amd64 (x86_64 CUDA 13 servers)
+# Statically links the official pykeio/ort ms@1.31.0 core + CUDA13/TensorRT provider libs
+# with SHA-256 verification and zero host pollution.
+
+FROM node:22-slim AS web-builder
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/ ./
+RUN npm run build
+
+FROM nvidia/cuda:13.0.0-devel-ubuntu24.04 AS builder
+ARG TARGETARCH
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH="/usr/local/cargo/bin:${PATH}"
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl build-essential pkg-config libssl-dev libopenblas-dev python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+
+# Fetch official ONNX Runtime CUDA13/TensorRT bundle FIRST so Cargo statically links
+# libonnxruntime.a with exact ABI parity to libonnxruntime_providers_*.so.
+# (SHA-256 pinned from pykeio/ort v2.0.0-rc.15 dist.tsv; raw LZMA2 stream, dict_size=64 MiB)
+ARG ORT_DIST_URL=""
+ARG ORT_DIST_SHA256=""
+RUN set -eux; \
+    ARCH="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    if [ -n "${ORT_DIST_URL}" ] && [ -n "${ORT_DIST_SHA256}" ]; then \
+      URL="${ORT_DIST_URL}"; \
+      SHA="${ORT_DIST_SHA256}"; \
+    else \
+      case "${ARCH}" in \
+        amd64) \
+          URL="https://cdn.pyke.io/0/pyke:ort-rs/ms@1.31.0/x86_64-unknown-linux-gnu+cuda13,tensorrt,nvrtx.tar.lzma2"; \
+          SHA="535872087d5a5921aad090fdb46c65bb11c4c50b900dfcf6657ad3d5c465986f"; \
+          ;; \
+        arm64) \
+          URL="https://cdn.pyke.io/0/pyke:ort-rs/ms@1.31.0/aarch64-unknown-linux-gnu+cuda13,tensorrt,nvrtx.tar.lzma2"; \
+          SHA="40c6f87b145b1fbe7df73f92c5ef3cbb886c6a45133ac1a3bd5177987ef72c75"; \
+          ;; \
+        *) \
+          echo "Unsupported TARGETARCH: ${ARCH}" >&2; exit 1; \
+          ;; \
+      esac; \
+    fi; \
+    mkdir -p /opt/ort; \
+    curl -fsSL "${URL}" -o /tmp/ort.tar.lzma2; \
+    echo "${SHA}  /tmp/ort.tar.lzma2" | sha256sum -c -; \
+    python3 -c 'import lzma, tarfile; dec = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=[{"id": lzma.FILTER_LZMA2, "dict_size": 1 << 26}]); f_in = open("/tmp/ort.tar.lzma2", "rb"); f_out = open("/tmp/ort.tar", "wb"); [f_out.write(dec.decompress(chunk)) for chunk in iter(lambda: f_in.read(1 << 20), b"")]; f_in.close(); f_out.close(); tarfile.open("/tmp/ort.tar").extractall("/opt/ort")'; \
+    rm -f /tmp/ort.tar.lzma2 /tmp/ort.tar; \
+    ls -lh /opt/ort
+
+WORKDIR /build
+COPY Cargo.toml Cargo.lock ./
+COPY core/Cargo.toml core/Cargo.toml
+COPY api/Cargo.toml api/Cargo.toml
+COPY cli/Cargo.toml cli/Cargo.toml
+COPY core/src core/src
+COPY api/src api/src
+COPY cli/src cli/src
+COPY --from=web-builder /web/dist web/dist
+COPY config config
+COPY LICENSE THIRD_PARTY_NOTICES.md ./
+
+ENV ORT_LIB_LOCATION=/opt/ort \
+    ORT_SKIP_DOWNLOAD=1 \
+    ORT_PREFER_DYNAMIC_LINK=0
+
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/build/target \
+    set -eux; \
+    ARCH="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    FLAGS=""; \
+    if [ "${ARCH}" = "arm64" ]; then FLAGS="-C target-feature=+dotprod"; fi; \
+    RUSTFLAGS="${FLAGS}" cargo build -p nsfwrs-cli --release --no-default-features --features cuda,tensorrt,asr,cluster; \
+    cp /build/target/release/nsfwrs /usr/local/bin/nsfwrs-built
+
+FROM nvidia/cuda:13.0.0-base-ubuntu24.04 AS runtime
+ARG TARGETARCH
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      ca-certificates curl ffmpeg libopenblas0 \
+      cuda-cudart-13-0 libcublas-13-0 libcurand-13-0 libcudnn9-cuda-13; \
+    rm -rf /var/lib/apt/lists/*; \
+    case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+      amd64) LIBDIR="/usr/lib/x86_64-linux-gnu" ;; \
+      arm64) LIBDIR="/usr/lib/aarch64-linux-gnu" ;; \
+      *) echo "Unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    if [ ! -e "${LIBDIR}/libcudnn.so" ] && [ -e "${LIBDIR}/libcudnn.so.9" ]; then \
+      ln -sf "${LIBDIR}/libcudnn.so.9" "${LIBDIR}/libcudnn.so"; \
+    fi; \
+    ldconfig; \
+    useradd -m -u 10001 nsfwrs; \
+    mkdir -p /data /etc/nsfwrs/config; \
+    chown -R nsfwrs:nsfwrs /data /etc/nsfwrs
+
+COPY --from=builder /usr/local/bin/nsfwrs-built /usr/local/bin/nsfwrs
+# Place provider shared libraries alongside the binary so ORT resolves them immediately.
+COPY --from=builder /opt/ort/libonnxruntime_providers_*.so /usr/local/bin/
+COPY --from=builder --chown=nsfwrs:nsfwrs /build/config /etc/nsfwrs/config
+COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/nsfwrs/
+
+ENV LD_LIBRARY_PATH="/usr/local/bin:/usr/local/cuda/lib64" \
+    NSFWRS_OFFLINE="1" \
+    NSFWRS_VERIFY_SHA256="1" \
+    NSFWRS_HOST="0.0.0.0" \
+    NSFWRS_PORT="18080" \
+    NSFWRS_DB_PATH="/data/nsfwrs.db" \
+    NSFWRS_POLICY_DIR="/etc/nsfwrs/config/profiles" \
+    NSFWRS_WORDLIST_DIR="/etc/nsfwrs/config/wordlists"
+
+USER nsfwrs
+EXPOSE 18080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD curl -sf http://127.0.0.1:18080/health >/dev/null || exit 1
+ENTRYPOINT ["/usr/local/bin/nsfwrs"]
+CMD ["--offline", "--web", "--host", "0.0.0.0", "--port", "18080"]

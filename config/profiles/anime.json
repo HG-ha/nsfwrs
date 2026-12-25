@@ -1,0 +1,45 @@
+{
+  "name": "anime",
+  "display_name": "二次元 / 创作",
+  "description": "放宽正常插画、立绘、美术人体结构，仅拦截明确 R18/色情画面。",
+  "policy_mode": "strict_offline",
+  "thresholds": {
+    "fast_escalate": 0.18,
+    "review": 0.4,
+    "block": 0.82,
+    "demote": 0.28,
+    "mask": 0.55,
+    "max_dhash_distance": 3
+  },
+  "actions": {
+    "pass": "pass",
+    "review": "review",
+    "block": "block",
+    "gray_zone_trusted": "mask",
+    "text_review": "review",
+    "text_block": "block"
+  },
+  "wordlists": [
+    "common"
+  ],
+  "allowlists": [
+    "common"
+  ],
+  "review_policy": "flag_only",
+  "review_sla_secs": 86400,
+  "review_timeout_action": "archive",
+  "enable_regex_rules": true,
+  "block_contact_info": false,
+  "l2_enabled": true,
+  "l2_trigger": "review",
+  "l2_rubric": "Domain: anime, illustration, and digital art community.\nALLOW (pass): ordinary anime/manga characters, chibi, mecha, fantasy costumes, swimsuits, stylized anatomy/gesture sketches, classical nude sculpture/paintings.\nREVIEW: ecchi/fanservice suggestive framing, ambiguous censored panels.\nBLOCK: explicit hentai depicting genitalia or sexual acts, graphic non-consensual sexual content.",
+  "downgrade_llm_block_to_review": true,
+  "trust_adjust": {
+    "new_review_delta": -0.06,
+    "trusted_review_delta": 0.08,
+    "trusted_block_to_review": true
+  },
+  "cloud_scene": "anime_art",
+  "cache_ttl_secs": 86400,
+  "spam_repeat_threshold": 5
+}

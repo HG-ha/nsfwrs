@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="64" height="64" role="img" aria-label="nsfwrs logo">
+  <style>
+    .ink { fill: #0f172a; }
+    .px { fill: #2563eb; }
+    @media (prefers-color-scheme: dark) {
+      .ink { fill: #f4f6fa; }
+      .px { fill: #3b82f6; }
+    }
+  </style>
+  <g transform="translate(-0.75 0)">
+    <path class="ink" d="M15.5 4A12 12 0 0 0 15.5 28V4Z"/>
+    <rect class="ink" x="16.5" y="4" width="4" height="4" rx="0.6" fill-opacity="0.92"/>
+    <rect class="ink" x="16.5" y="9" width="4" height="4" rx="0.6" fill-opacity="0.34"/>
+    <rect class="ink" x="21.5" y="9" width="4" height="4" rx="0.6" fill-opacity="0.88"/>
+    <rect class="ink" x="16.5" y="14" width="4" height="4" rx="0.6"/>
+    <rect class="px"  x="21.5" y="14" width="4" height="4" rx="0.6"/>
+    <rect class="ink" x="26.5" y="14.25" width="3.5" height="3.5" rx="0.5" fill-opacity="0.22"/>
+    <rect class="ink" x="16.5" y="19" width="4" height="4" rx="0.6" fill-opacity="0.72"/>
+    <rect class="ink" x="21.5" y="19" width="4" height="4" rx="0.6" fill-opacity="0.26"/>
+    <rect class="ink" x="16.5" y="24" width="4" height="4" rx="0.6" fill-opacity="0.42"/>
+  </g>
+</svg>

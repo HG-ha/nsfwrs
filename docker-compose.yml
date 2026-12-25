@@ -1,0 +1,44 @@
+# nsfwrs 单机 CPU 部署示例（零 GPU、SQLite 默认单机、完全离线可用）
+# 模型目录请按需挂载至 /models（仅需 i3model.onnx 86MB 即可启动；可选 freepik / ppocrv5 / qwen3-asr-0.6b）。
+services:
+  nsfwrs:
+    build:
+      context: .
+      dockerfile: Dockerfile.cpu
+      args:
+        ENABLE_ASR: "${ENABLE_ASR:-1}"
+    image: ${NSFWRS_IMAGE:-nsfwrs:cpu}
+    container_name: nsfwrs-cpu
+    restart: unless-stopped
+    ports:
+      - "${NSFWRS_PORT:-18080}:18080"
+    volumes:
+      - ${NSFWRS_MODELS_DIR:-./models}:/models:ro
+      - ${NSFWRS_DATA_DIR:-./data}:/data
+      - ${NSFWRS_CONFIG_DIR:-./config}:/config
+    environment:
+      NSFWRS_OFFLINE: "${NSFWRS_OFFLINE:-1}"
+      NSFWRS_VERIFY_SHA256: "1"
+      NSFWRS_DEVICE: "cpu"
+      NSFWRS_DB_PATH: "/data/nsfwrs.db"
+      NSFWRS_EVIDENCE_DIR: "/data/evidence"
+      NSFWRS_POLICY_DIR: "/config/profiles"
+      NSFWRS_WORDLIST_DIR: "/config/wordlists"
+      # 必选 L1 视觉模型（仅 86MB）
+      NSFWRS_MODEL_TYPE: "${NSFWRS_MODEL_TYPE:-i3}"
+      NSFWRS_ONNX_MODEL: "${NSFWRS_ONNX_MODEL:-/models/i3model.onnx}"
+      # 可选 L1 精判模型（331MB）
+      # NSFWRS_REFINE_MODEL_TYPE: "freepik"
+      # NSFWRS_REFINE_MODEL: "/models/freepik-nsfw-448.onnx"
+      # NSFWRS_CASCADE_THRESHOLD: "0.10"
+      # 可选 OCR（21MB）与 ASR（1.8GB）
+      NSFWRS_OCR_ENABLED: "${NSFWRS_OCR_ENABLED:-1}"
+      NSFWRS_QR_ENABLED: "${NSFWRS_QR_ENABLED:-1}"
+      NSFWRS_OCR_DIR: "${NSFWRS_OCR_DIR:-/models/ppocrv5}"
+      NSFWRS_ASR_ENABLED: "${NSFWRS_ASR_ENABLED:-1}"
+      NSFWRS_ASR_MODEL_DIR: "${NSFWRS_ASR_MODEL_DIR:-/models/qwen3-asr-0.6b}"
+      NSFWRS_ASR_THREADS: "${NSFWRS_ASR_THREADS:-4}"
+      # 可选集群后端（切为 postgres:// / mysql:// / mariadb:// 与 redis:// 即可多副本部署）
+      # NSFWRS_DB_URL: "postgres://user:pass@host:5432/nsfwrs"
+      # NSFWRS_REDIS_URL: "redis://host:6379/0"
+    command: ["--offline", "--web", "--host", "0.0.0.0", "--port", "18080"]

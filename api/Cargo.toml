@@ -6,9 +6,21 @@ license.workspace = true
 description = "NSFW content detection HTTP API server"
 
 [features]
-default = ["cpu"]
+default = ["cpu", "load-dynamic", "embed-ort"]
 cpu = ["nsfwrs/cpu"]
+load-dynamic = ["nsfwrs/load-dynamic"]
+embed-ort = ["nsfwrs/embed-ort"]
+cuda = ["nsfwrs/cuda"]
+tensorrt = ["nsfwrs/tensorrt"]
+directml = ["nsfwrs/directml"]
+coreml = ["nsfwrs/coreml"]
+openvino = ["nsfwrs/openvino"]
 gpu = ["nsfwrs/gpu"]
+asr = ["dep:qwen-asr"]
+postgres = ["dep:sqlx", "sqlx/postgres", "sqlx/runtime-tokio", "sqlx/tls-rustls-ring-webpki"]
+mysql = ["dep:sqlx", "sqlx/mysql", "sqlx/runtime-tokio", "sqlx/tls-rustls-ring-webpki"]
+redis-cache = ["dep:redis", "dep:futures-util"]
+cluster = ["postgres", "mysql", "redis-cache"]
 
 [lib]
 name = "nsfwrs_api"
@@ -19,8 +31,20 @@ name = "nsfwrs-server"
 path = "src/main.rs"
 
 [dependencies]
-nsfwrs = { workspace = true }
+nsfwrs = { workspace = true, default-features = false }
 axum = { workspace = true }
+argon2 = "0.5"
+base64 = "0.22"
+futures-util = { version = "0.3", optional = true }
+image = { workspace = true }
+qwen-asr = { version = "0.11.5", default-features = false, features = ["blas"], optional = true }
+rand_core = { version = "0.6", features = ["getrandom"] }
+redis = { version = "0.27.6", default-features = false, features = ["tokio-comp", "connection-manager", "tokio-rustls-comp", "tls-rustls-webpki-roots"], optional = true }
+regex = { workspace = true }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rust-embed = "8.14.0"
+sha2 = "0.11"
+sqlx = { version = "0.8.6", default-features = false, optional = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

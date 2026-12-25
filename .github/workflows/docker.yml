@@ -1,0 +1,286 @@
+name: Build and Push Docker Images
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '**/*.md'
+      - 'LICENSE'
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - '**/*.md'
+      - 'LICENSE'
+  workflow_dispatch:
+
+concurrency:
+  group: docker-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  GHCR_REGISTRY: ghcr.io
+
+jobs:
+  build-by-arch:
+    name: Build ${{ matrix.variant }} (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: cpu
+            arch: amd64
+            runner: ubuntu-24.04
+            dockerfile: Dockerfile.cpu
+            build_args: ENABLE_ASR=1
+            cache_mode: max
+          - variant: cpu
+            arch: arm64
+            runner: ubuntu-24.04-arm
+            dockerfile: Dockerfile.cpu
+            build_args: ENABLE_ASR=1
+            cache_mode: max
+          - variant: cpu-lite
+            arch: amd64
+            runner: ubuntu-24.04
+            dockerfile: Dockerfile.cpu
+            build_args: ENABLE_ASR=0
+            cache_mode: max
+          - variant: cpu-lite
+            arch: arm64
+            runner: ubuntu-24.04-arm
+            dockerfile: Dockerfile.cpu
+            build_args: ENABLE_ASR=0
+            cache_mode: max
+          - variant: cuda13
+            arch: amd64
+            runner: ubuntu-24.04
+            dockerfile: Dockerfile.spark
+            build_args: ""
+            cache_mode: min
+          - variant: cuda13
+            arch: arm64
+            runner: ubuntu-24.04-arm
+            dockerfile: Dockerfile.spark
+            build_args: ""
+            cache_mode: min
+
+    steps:
+      - name: Free disk space for CUDA build
+        if: matrix.variant == 'cuda13'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost || true
+          df -h
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Compute target registries
+        id: repo
+        env:
+          DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          DH_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DH_IMAGE_OVERRIDE: ${{ vars.DOCKERHUB_IMAGE }}
+        run: |
+          set -euo pipefail
+          GHCR_IMG="${GHCR_REGISTRY}/${GITHUB_REPOSITORY,,}"
+          echo "ghcr=${GHCR_IMG}" >> "$GITHUB_OUTPUT"
+          if [ -n "${DH_USER}" ] && [ -n "${DH_TOKEN}" ]; then
+            if [ -n "${DH_IMAGE_OVERRIDE}" ]; then
+              RAW="${DH_IMAGE_OVERRIDE#docker.io/}"
+              DH_IMG="docker.io/${RAW,,}"
+            else
+              REPO_NAME="${GITHUB_REPOSITORY#*/}"
+              DH_IMG="docker.io/${DH_USER,,}/${REPO_NAME,,}"
+            fi
+            echo "dockerhub=${DH_IMG}" >> "$GITHUB_OUTPUT"
+            echo "has_dockerhub=true" >> "$GITHUB_OUTPUT"
+            echo "names=${GHCR_IMG},${DH_IMG}" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_dockerhub=false" >> "$GITHUB_OUTPUT"
+            echo "names=${GHCR_IMG}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.GHCR_REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub
+        if: github.event_name != 'pull_request' && steps.repo.outputs.has_dockerhub == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push image by digest
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/${{ matrix.arch }}
+          build-args: ${{ matrix.build_args }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=nsfwrs (${{ matrix.variant }})
+            org.opencontainers.image.licenses=MIT
+          push: ${{ github.event_name != 'pull_request' }}
+          outputs: ${{ github.event_name != 'pull_request' && format('type=image,"name={0}",push-by-digest=true,name-canonical=true,push=true', steps.repo.outputs.names) || 'type=cacheonly' }}
+          cache-from: type=gha,scope=${{ matrix.variant }}-${{ matrix.arch }}
+          cache-to: type=gha,scope=${{ matrix.variant }}-${{ matrix.arch }},mode=${{ matrix.cache_mode }}
+
+      - name: Export image digest
+        if: github.event_name != 'pull_request'
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.build.outputs.digest }}"
+          touch "/tmp/digests/${{ matrix.variant }}__${digest#sha256:}"
+
+      - name: Upload digest artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.variant }}--${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge-manifests:
+    name: Publish multi-arch manifest (${{ matrix.variant }})
+    needs: build-by-arch
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [cpu, cpu-lite, cuda13]
+
+    steps:
+      - name: Download digest artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: digests-${{ matrix.variant }}--*
+          path: /tmp/digests
+          merge-multiple: true
+
+      - name: Compute target registries
+        id: repo
+        env:
+          DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          DH_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DH_IMAGE_OVERRIDE: ${{ vars.DOCKERHUB_IMAGE }}
+        run: |
+          set -euo pipefail
+          GHCR_IMG="${GHCR_REGISTRY}/${GITHUB_REPOSITORY,,}"
+          echo "ghcr=${GHCR_IMG}" >> "$GITHUB_OUTPUT"
+          if [ -n "${DH_USER}" ] && [ -n "${DH_TOKEN}" ]; then
+            if [ -n "${DH_IMAGE_OVERRIDE}" ]; then
+              RAW="${DH_IMAGE_OVERRIDE#docker.io/}"
+              DH_IMG="docker.io/${RAW,,}"
+            else
+              REPO_NAME="${GITHUB_REPOSITORY#*/}"
+              DH_IMG="docker.io/${DH_USER,,}/${REPO_NAME,,}"
+            fi
+            echo "dockerhub=${DH_IMG}" >> "$GITHUB_OUTPUT"
+            echo "has_dockerhub=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_dockerhub=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.GHCR_REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub
+        if: steps.repo.outputs.has_dockerhub == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Create and push manifest tags
+        env:
+          VARIANT: ${{ matrix.variant }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SHORT_SHA: ${{ github.sha }}
+          GHCR_IMG: ${{ steps.repo.outputs.ghcr }}
+          DH_IMG: ${{ steps.repo.outputs.dockerhub }}
+          HAS_DH: ${{ steps.repo.outputs.has_dockerhub }}
+        run: |
+          set -euo pipefail
+          SHA_SHORT="${SHORT_SHA:0:7}"
+
+          # Collect pushed architecture digests for this variant.
+          HASHES=()
+          for f in /tmp/digests/"${VARIANT}__"*; do
+            [ -e "$f" ] || continue
+            HASHES+=("${f##*/${VARIANT}__}")
+          done
+          test "${#HASHES[@]}" -gt 0
+
+          publish_registry() {
+            local IMAGE="$1"
+            local SOURCES=()
+            for h in "${HASHES[@]}"; do
+              SOURCES+=("${IMAGE}@sha256:${h}")
+            done
+
+            local TAGS=("-t" "${IMAGE}:${VARIANT}" "-t" "${IMAGE}:sha-${SHA_SHORT}-${VARIANT}")
+            if [ "${VARIANT}" = "cpu" ]; then
+              TAGS+=("-t" "${IMAGE}:latest")
+            fi
+            if [ "${VARIANT}" = "cuda13" ]; then
+              TAGS+=("-t" "${IMAGE}:spark-cuda13")
+            fi
+            if [ "${REF_TYPE}" = "tag" ] && [[ "${REF_NAME}" == v* ]]; then
+              local VER="${REF_NAME#v}"
+              local MAJOR_MINOR
+              MAJOR_MINOR="$(echo "${VER}" | awk -F. '{if (NF>=2) print $1"."$2}')"
+              TAGS+=("-t" "${IMAGE}:${VER}-${VARIANT}")
+              if [ -n "${MAJOR_MINOR}" ]; then
+                TAGS+=("-t" "${IMAGE}:${MAJOR_MINOR}-${VARIANT}")
+              fi
+              if [ "${VARIANT}" = "cpu" ]; then
+                TAGS+=("-t" "${IMAGE}:${VER}")
+                if [ -n "${MAJOR_MINOR}" ]; then
+                  TAGS+=("-t" "${IMAGE}:${MAJOR_MINOR}")
+                fi
+              fi
+            fi
+
+            docker buildx imagetools create "${TAGS[@]}" "${SOURCES[@]}"
+            {
+              echo "### \`${VARIANT}\` → \`${IMAGE}\`"
+              for ((i=0; i<${#TAGS[@]}; i+=2)); do
+                echo "- \`${TAGS[$((i+1))]}\`"
+              done
+            } >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          publish_registry "${GHCR_IMG}"
+          if [ "${HAS_DH}" = "true" ]; then
+            publish_registry "${DH_IMG}"
+          fi

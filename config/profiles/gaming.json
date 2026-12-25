@@ -1,0 +1,47 @@
+{
+  "name": "gaming",
+  "display_name": "游戏社区",
+  "description": "放宽正常战斗截图与口语表达（如“笑死了”“杀疯了”），拦截真实辱骂与引流。",
+  "policy_mode": "strict_offline",
+  "thresholds": {
+    "fast_escalate": 0.15,
+    "review": 0.36,
+    "block": 0.8,
+    "demote": 0.26,
+    "mask": null,
+    "max_dhash_distance": 4
+  },
+  "actions": {
+    "pass": "pass",
+    "review": "review",
+    "block": "block",
+    "gray_zone_trusted": "review",
+    "text_review": "review",
+    "text_block": "block"
+  },
+  "wordlists": [
+    "common",
+    "gaming"
+  ],
+  "allowlists": [
+    "common",
+    "gaming"
+  ],
+  "review_policy": "flag_only",
+  "review_sla_secs": 86400,
+  "review_timeout_action": "archive",
+  "enable_regex_rules": true,
+  "block_contact_info": false,
+  "l2_enabled": true,
+  "l2_trigger": "review",
+  "l2_rubric": "Domain: video game community.\nALLOW (pass): game screenshots, fantasy combat, character skins/armor, stylized cartoon violence, slang like 'killed it' or 'headshot' in gaming context.\nREVIEW: suggestive character mods or ambiguous real-world threats.\nBLOCK: explicit nudity/pornography, real-world extreme gore, credible violent threats, scam/cheating account-trade solicitation.",
+  "downgrade_llm_block_to_review": true,
+  "trust_adjust": {
+    "new_review_delta": -0.05,
+    "trusted_review_delta": 0.08,
+    "trusted_block_to_review": true
+  },
+  "cloud_scene": "gaming_ugc",
+  "cache_ttl_secs": 86400,
+  "spam_repeat_threshold": 6
+}

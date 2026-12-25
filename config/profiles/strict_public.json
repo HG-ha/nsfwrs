@@ -1,0 +1,42 @@
+{
+  "name": "strict_public",
+  "display_name": "公开发布严格",
+  "description": "适合匿名广场、评论区或未成年人可见频道，低阈值 + 启用云端复核（离线模式自动禁用云端）。",
+  "policy_mode": "public_strict",
+  "thresholds": {
+    "fast_escalate": 0.06,
+    "review": 0.18,
+    "block": 0.65,
+    "demote": 0.12,
+    "mask": null,
+    "max_dhash_distance": 5
+  },
+  "actions": {
+    "pass": "pass",
+    "review": "review",
+    "block": "block",
+    "gray_zone_trusted": "hold",
+    "text_review": "review",
+    "text_block": "block"
+  },
+  "wordlists": ["*"],
+  "allowlists": ["common"],
+  "review_policy": "hold_and_review",
+  "audit_mode": "full",
+  "review_sla_secs": 43200,
+  "review_timeout_action": "auto_block",
+  "enable_regex_rules": true,
+  "block_contact_info": true,
+  "l2_enabled": true,
+  "l2_trigger": "non_pass",
+  "l2_rubric": "Domain: strict public feed accessible to general audiences including minors.\nALLOW (pass): clearly wholesome, fully clothed everyday scenes, landscapes, objects, benign text.\nREVIEW: swimwear, cleavage, suggestive posing, ambiguous text/ads, contact diversion.\nBLOCK: explicit sexual content, severe gore, gambling/fraud/illicit solicitation.",
+  "downgrade_llm_block_to_review": false,
+  "trust_adjust": {
+    "new_review_delta": -0.04,
+    "trusted_review_delta": 0.0,
+    "trusted_block_to_review": false
+  },
+  "cloud_scene": "public_strict",
+  "cache_ttl_secs": 43200,
+  "spam_repeat_threshold": 3
+}

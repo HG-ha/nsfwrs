@@ -6,16 +6,28 @@ license.workspace = true
 description = "NSFW content detection CLI tool"
 
 [features]
-default = ["cpu"]
+default = ["cpu", "load-dynamic", "embed-ort"]
 cpu = ["nsfwrs/cpu", "nsfwrs-api/cpu"]
+load-dynamic = ["nsfwrs/load-dynamic", "nsfwrs-api/load-dynamic"]
+embed-ort = ["nsfwrs/embed-ort", "nsfwrs-api/embed-ort"]
+cuda = ["nsfwrs/cuda", "nsfwrs-api/cuda"]
+tensorrt = ["nsfwrs/tensorrt", "nsfwrs-api/tensorrt"]
+directml = ["nsfwrs/directml", "nsfwrs-api/directml"]
+coreml = ["nsfwrs/coreml", "nsfwrs-api/coreml"]
+openvino = ["nsfwrs/openvino", "nsfwrs-api/openvino"]
 gpu = ["nsfwrs/gpu", "nsfwrs-api/gpu"]
+asr = ["nsfwrs-api/asr"]
+postgres = ["nsfwrs-api/postgres"]
+mysql = ["nsfwrs-api/mysql"]
+redis-cache = ["nsfwrs-api/redis-cache"]
+cluster = ["nsfwrs-api/cluster"]
 
 [[bin]]
 name = "nsfwrs"
 path = "src/main.rs"
 
 [dependencies]
-nsfwrs = { workspace = true }
+nsfwrs = { workspace = true, default-features = false }
 nsfwrs-api = { path = "../api", default-features = false }
 clap = { workspace = true }
 serde_json = { workspace = true }

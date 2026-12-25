@@ -1,0 +1,67 @@
+services:
+  nsfwrs:
+    build:
+      context: .
+      dockerfile: Dockerfile.spark
+    image: nsfwrs:spark-cuda13
+    container_name: nsfwrs-spark
+    restart: unless-stopped
+    gpus: all
+    ports:
+      - "0.0.0.0:18080:18080"
+    volumes:
+      - ../models:/models:ro
+      - ../data:/data
+      - ../config:/config
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      NSFWRS_OFFLINE: "1"
+      NSFWRS_VERIFY_SHA256: "1"
+      NSFWRS_DEVICE: "cuda"
+      # v0.2 SQLite store, Policy Profiles, Wordlists, Evidence (external mount, hot-reloadable)
+      NSFWRS_DB_PATH: "/data/nsfwrs.db"
+      NSFWRS_EVIDENCE_DIR: "/data/evidence"
+      NSFWRS_POLICY_DIR: "/config/profiles"
+      NSFWRS_WORDLIST_DIR: "/config/wordlists"
+      NSFWRS_AUDIT_RETENTION_DAYS: "180"
+      # Optional S3 / MinIO / Aliyun OSS (S3-compat) evidence backend (OFFLINE=1 allows private/LAN MinIO only)
+      # NSFWRS_OSS_ENDPOINT: "http://host.docker.internal:9000"
+      # NSFWRS_OSS_BUCKET: "nsfwrs-evidence"
+      # NSFWRS_OSS_REGION: "us-east-1"
+      # NSFWRS_OSS_ACCESS_KEY: "minioadmin"
+      # NSFWRS_OSS_SECRET_KEY: "minioadmin"
+      # Optional bootstrap admin / auth mode (first user created in UI also enables login automatically)
+      # NSFWRS_AUTH_MODE: "required"
+      # NSFWRS_ADMIN_USER: "admin"
+      # NSFWRS_ADMIN_PASSWORD: "change-me-strong"
+      # Optional global API Key auth (uncomment to require X-API-Key / Bearer token)
+      # NSFWRS_API_KEY: "change-me"
+      # Optional generic cloud webhook (physically disabled while NSFWRS_OFFLINE=1)
+      # NSFWRS_CLOUD_WEBHOOK_URL: "https://your-gateway.example.com/moderate"
+      # Optional review resolution callback webhook (internal/private only when OFFLINE=1)
+      # NSFWRS_REVIEW_CALLBACK_URL: "http://host.docker.internal:9000/nsfwrs-callback"
+      # NSFWRS_REVIEW_CALLBACK_TOKEN: "change-me"
+      # L1 Fast stage: InceptionV3 i3model.onnx (86 MB, ~5.4 ms warm on GB10)
+      NSFWRS_MODEL_TYPE: "i3"
+      NSFWRS_ONNX_MODEL: "/models/i3model.onnx"
+      # L1 Refine stage: MIT Freepik EVA-02 448 FP32 (86M, 331 MB, 4-tier severity)
+      NSFWRS_REFINE_MODEL_TYPE: "freepik"
+      NSFWRS_REFINE_MODEL: "/models/freepik-nsfw-448.onnx"
+      NSFWRS_CASCADE_THRESHOLD: "0.10"
+      NSFWRS_BATCH_SIZE: "4"
+      NSFWRS_TILING: "1"
+      NSFWRS_GPU_MEM_LIMIT: "4294967296"
+      # Optional L2 gray-zone review using local Ollama Qwen4-35B-A3B (100% offline loopback)
+      NSFWRS_L2_URL: "http://host.docker.internal:11434/api/chat"
+      NSFWRS_L2_MODEL: "qwen4:35b-a3b"
+      NSFWRS_L2_MODE: "ollama"
+      NSFWRS_L2_TRIGGER: "review"
+      # Offline PP-OCRv5_mobile (Apache 2.0) + rqrr QR scanner + Qwen3-ASR-0.6B (Apache 2.0 / MIT pure Rust)
+      NSFWRS_OCR_ENABLED: "1"
+      NSFWRS_QR_ENABLED: "1"
+      NSFWRS_OCR_DIR: "/models/ppocrv5"
+      NSFWRS_ASR_ENABLED: "1"
+      NSFWRS_ASR_MODEL_DIR: "/models/qwen3-asr-0.6b"
+      NSFWRS_ASR_THREADS: "8"
+    command: ["--offline", "--web", "--host", "0.0.0.0", "--port", "18080"]

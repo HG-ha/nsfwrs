@@ -6,9 +6,16 @@ license.workspace = true
 description = "NSFW content detection library based on ONNX Runtime"
 
 [features]
-default = ["cpu"]
+default = ["cpu", "load-dynamic", "embed-ort"]
 cpu = []
-gpu = ["ort/directml", "ort/cuda", "ort/tensorrt", "ort/coreml", "ort/openvino"]
+load-dynamic = ["ort/load-dynamic"]
+embed-ort = ["load-dynamic", "dep:rust-embed"]
+cuda = ["ort/cuda"]
+tensorrt = ["ort/tensorrt", "ort/cuda"]
+directml = ["ort/directml"]
+coreml = ["ort/coreml"]
+openvino = ["ort/openvino"]
+gpu = ["cuda", "tensorrt", "directml", "coreml", "openvino"]
 
 [dependencies]
 ort = { workspace = true }
@@ -18,9 +25,14 @@ fast_image_resize = { version = "5", features = ["image"] }
 gif = "0.13"
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = "0.11"
 thiserror = { workspace = true }
 tracing = { workspace = true }
 reqwest = { workspace = true }
 dirs = { workspace = true }
-rust-embed = "8"
+rusqlite = { workspace = true }
+aho-corasick = { workspace = true }
+regex = { workspace = true }
+rust-embed = { version = "8", optional = true }
 once_cell = "1"
+rqrr = "0.11"

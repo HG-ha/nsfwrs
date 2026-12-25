@@ -1,0 +1,47 @@
+{
+  "name": "ecommerce",
+  "display_name": "电商商品",
+  "description": "放宽泳装/内衣模特/肤色产品图；重点拦截引流广告与露点色情。",
+  "policy_mode": "hybrid_cost_save",
+  "thresholds": {
+    "fast_escalate": 0.12,
+    "review": 0.38,
+    "block": 0.82,
+    "demote": 0.28,
+    "mask": null,
+    "max_dhash_distance": 4
+  },
+  "actions": {
+    "pass": "pass",
+    "review": "review",
+    "block": "block",
+    "gray_zone_trusted": "demote",
+    "text_review": "review",
+    "text_block": "block"
+  },
+  "wordlists": [
+    "common",
+    "ecommerce"
+  ],
+  "allowlists": [
+    "common",
+    "ecommerce"
+  ],
+  "review_policy": "flag_only",
+  "review_sla_secs": 86400,
+  "review_timeout_action": "archive",
+  "enable_regex_rules": true,
+  "block_contact_info": true,
+  "l2_enabled": true,
+  "l2_trigger": "review",
+  "l2_rubric": "Domain: e-commerce product listings & buyer reviews.\nALLOW (pass): swimwear, lingerie, athletic wear, cosmetics swatches, skin-tone fabrics, mannequins, body lotion demos, clothing flat-lays.\nREVIEW: overly provocative posing unrelated to product display, suspicious off-platform QR/contact diversion.\nBLOCK: explicit nudity/genitalia, pornographic scenes, explicit sexual solicitation.",
+  "downgrade_llm_block_to_review": true,
+  "trust_adjust": {
+    "new_review_delta": -0.08,
+    "trusted_review_delta": 0.1,
+    "trusted_block_to_review": true
+  },
+  "cloud_scene": "ecommerce_product",
+  "cache_ttl_secs": 172800,
+  "spam_repeat_threshold": 4
+}

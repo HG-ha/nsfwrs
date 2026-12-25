@@ -1,0 +1,111 @@
+# nsfwrs 多副本集群部署示例（Nginx + 2× nsfwrs + PostgreSQL + Redis + RustFS S3）
+# 如需切换 MySQL/MariaDB，只需将 NSFWRS_DB_URL 改为 mysql://user:pass@host:3306/nsfwrs（或 mariadb://）。
+# 如需关闭 Redis，移除 redis 服务并留空 NSFWRS_REDIS_URL（系统自动退化为 DB 5 秒版本轮询同步）。
+
+x-nsfwrs-common: &nsfwrs-common
+  image: ${NSFWRS_IMAGE:-nsfwrs:spark-cuda13}
+  restart: unless-stopped
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+    rustfs:
+      condition: service_started
+  environment:
+    NSFWRS_OFFLINE: "${NSFWRS_OFFLINE:-1}"
+    NSFWRS_HOST: "0.0.0.0"
+    NSFWRS_PORT: "18080"
+    # 集群数据库：支持 postgres://、postgresql://、mysql://、mariadb://、sqlite://
+    NSFWRS_DB_URL: "${NSFWRS_DB_URL:-postgres://nsfwrs:nsfwrs_change_me@postgres:5432/nsfwrs}"
+    # 可选 Redis：L0 共享缓存 + O(1) 黑白名单失效 + 重复计数 + Pub/Sub 配置实时同步
+    NSFWRS_REDIS_URL: "${NSFWRS_REDIS_URL:-redis://redis:6379/0}"
+    # 共享 S3 证据留痕（RustFS / MinIO / OSS）
+    NSFWRS_OSS_ENDPOINT: "${NSFWRS_OSS_ENDPOINT:-http://rustfs:9000}"
+    NSFWRS_OSS_BUCKET: "${NSFWRS_OSS_BUCKET:-nsfwrs-evidence}"
+    NSFWRS_OSS_REGION: "${NSFWRS_OSS_REGION:-us-east-1}"
+    NSFWRS_OSS_PREFIX: "${NSFWRS_OSS_PREFIX:-nsfwrs-evidence}"
+    NSFWRS_OSS_ACCESS_KEY: "${RUSTFS_ACCESS_KEY:-nsfwrs_s3}"
+    NSFWRS_OSS_SECRET_KEY: "${RUSTFS_SECRET_KEY:-nsfwrs_s3_change_me}"
+    # 可选初始管理员与 L2 模型
+    NSFWRS_ADMIN_USER: "${NSFWRS_ADMIN_USER:-admin}"
+    NSFWRS_ADMIN_PASSWORD: "${NSFWRS_ADMIN_PASSWORD:-change_me_strong}"
+    NSFWRS_L2_URL: "${NSFWRS_L2_URL:-}"
+    NSFWRS_L2_MODEL: "${NSFWRS_L2_MODEL:-qwen4:35b-a3b}"
+  volumes:
+    - ${NSFWRS_MODELS_DIR:-./models}:/models:ro
+    - ${NSFWRS_CONFIG_DIR:-./config}:/etc/nsfwrs/config:ro
+  healthcheck:
+    test: ["CMD-SHELL", "curl -sf http://127.0.0.1:18080/health >/dev/null"]
+    interval: 15s
+    timeout: 5s
+    retries: 5
+    start_period: 30s
+
+services:
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      - nsfwrs-1
+      - nsfwrs-2
+    ports:
+      - "${NGINX_PORT:-18080}:80"
+    volumes:
+      - ./nginx.cluster.conf:/etc/nginx/conf.d/default.conf:ro
+
+  nsfwrs-1:
+    <<: *nsfwrs-common
+    # 如需 GPU 推理，取消下方 deploy 注释（或在 docker-compose override 中分配设备）
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
+
+  nsfwrs-2:
+    <<: *nsfwrs-common
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: nsfwrs
+      POSTGRES_USER: nsfwrs
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-nsfwrs_change_me}"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nsfwrs -d nsfwrs"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "512mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  rustfs:
+    image: rustfs/rustfs:latest
+    restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: "${RUSTFS_ACCESS_KEY:-nsfwrs_s3}"
+      RUSTFS_SECRET_KEY: "${RUSTFS_SECRET_KEY:-nsfwrs_s3_change_me}"
+    command: ["/data"]
+    volumes:
+      - rustfs_data:/data
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+
+volumes:
+  pg_data:
+  rustfs_data:

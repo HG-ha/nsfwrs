@@ -90,17 +90,23 @@ export function JobsView() {
               />
               {autoPoll ? "每 2.5s 自动刷新" : "已暂停自动刷新"}
             </span>
-            <input
-              type="search"
-              className="inp"
-              style={{ width: 200, height: 30, fontSize: 12 }}
-              placeholder="搜索文件名 / ID / 操作者 / 阶段…"
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                setOffset(0);
-              }}
-            />
+            <div className="search-box" style={{ flex: "0 0 220px" }}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
+                <circle cx="11" cy="11" r="8" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
+              <input
+                type="search"
+                className="search-input"
+                style={{ height: 30 }}
+                placeholder="搜索文件名 / ID / 操作者 / 阶段…"
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setOffset(0);
+                }}
+              />
+            </div>
             <select
               className="sel"
               value={sourceFilter}

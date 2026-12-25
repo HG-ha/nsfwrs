@@ -4,13 +4,20 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - '**/*.md'
+      - 'LICENSE'
+      - 'assets/**'
     tags:
       - 'v*'
   workflow_dispatch:
 
+concurrency:
+  group: release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
 env:
   CARGO_TERM_COLOR: always
-  ORT_VERSION: "1.20.1"
 
 jobs:
   build-windows:
@@ -19,12 +26,27 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [cpu, gpu]
+        include:
+          - variant: cpu
+            features: cpu
+          - variant: gpu
+            features: directml
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
         with:
-          lfs: true
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build web console (web/dist)
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -39,7 +61,7 @@ jobs:
         run: choco install upx -y --no-progress
 
       - name: Build
-        run: cargo build -p nsfwrs-cli --release --no-default-features --features ${{ matrix.variant }}
+        run: cargo build -p nsfwrs-cli --release --no-default-features --features ${{ matrix.features }}
 
       - name: Package
         shell: pwsh
@@ -72,12 +94,28 @@ jobs:
 
   build-linux:
     name: Build Linux x86_64 (cpu)
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Install system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev upx-ucl
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
         with:
-          lfs: true
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build web console (web/dist)
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -85,15 +123,10 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: linux-cpu
+          key: linux-cpu-static
 
-      - name: Install UPX
-        run: sudo apt-get update && sudo apt-get install -y upx-ucl
-
-      - name: Build
-        run: |
-          chmod +x scripts/build.sh
-          ./scripts/build.sh
+      - name: Build (static ORT matching ort crate ABI)
+        run: cargo build -p nsfwrs-cli --release --no-default-features --features cpu,cluster
 
       - name: Package
         run: |
@@ -104,7 +137,8 @@ jobs:
             name="nsfwrs-latest-linux-x86_64"
           fi
           mkdir -p dist
-          mv dist/cpu/nsfwrs "dist/${name}"
+          cp -f target/release/nsfwrs "dist/${name}"
+          strip "dist/${name}" || true
           chmod +x "dist/${name}"
           sha256sum "dist/${name}" > "dist/${name}.sha256"
           cat "dist/${name}.sha256"
@@ -135,19 +169,25 @@ jobs:
       - name: Prepare release notes
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
+          REPO_LOWER="${GITHUB_REPOSITORY,,}"
           cat > release_notes.md << EOF
           # nsfwrs ${VERSION}
 
-          ## 下载
+          ## 可执行文件下载
 
           ### Windows x86_64
           - [nsfwrs-${VERSION}-win-x86_64-cpu.exe](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/nsfwrs-${VERSION}-win-x86_64-cpu.exe)
           - [nsfwrs-${VERSION}-win-x86_64-gpu.exe](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/nsfwrs-${VERSION}-win-x86_64-gpu.exe)（DirectML）
 
           ### Linux x86_64
-          - [nsfwrs-${VERSION}-linux-x86_64](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/nsfwrs-${VERSION}-linux-x86_64)（CPU）
+          - [nsfwrs-${VERSION}-linux-x86_64](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/nsfwrs-${VERSION}-linux-x86_64)（CPU + Cluster，静态链接 ONNX Runtime）
 
-          模型不打进二进制，首次运行会从 nsfwpy 仓库下载。
+          模型不打进二进制或 Docker 镜像；首次运行可从 \`nsfwrs\` / \`nsfwpy\` 下载 \`d\` / \`m2\` / \`i3\`，或使用 \`scripts/export_models.py\` 离线导出 \`marqo\` / \`freepik\`。
+
+          ## Docker 镜像（amd64 / arm64）
+
+          - GHCR：\`ghcr.io/${REPO_LOWER}:${VERSION}\`（\`cpu\` / \`cpu-lite\` / \`cuda13\`）
+          - 详见 \`docs/zh/deployment.md\`（中文）或 \`docs/en/deployment.md\`（English）。
 
           ## 校验
 
@@ -159,12 +199,12 @@ jobs:
           Get-FileHash nsfwrs-${VERSION}-win-x86_64-cpu.exe -Algorithm SHA256
           \`\`\`
 
-          ## 用法
+          ## 快速用法
 
           \`\`\`bash
           nsfwrs image.jpg
-          nsfwrs video.mp4 -s 0.1 -f 100
-          nsfwrs --web --port 8000
+          nsfwrs video.mp4 --fps 1.0 -f 120
+          nsfwrs --offline --web --host 0.0.0.0 --port 18080
           \`\`\`
           EOF
 

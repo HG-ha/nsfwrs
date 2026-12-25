@@ -2,7 +2,84 @@
 
 # 部署与配置
 
-## Docker 镜像（多架构）
+## 1. 模型下载与准备（必读）
+
+模型文件**不会**打进二进制或 Docker 镜像。离线/容器部署前请先准备好模型目录，再只读挂载至容器的 `/models`：
+
+```text
+/models/
+├── i3model.onnx            # L1 快筛视觉模型（86 MB，支持自动下载）
+├── m2model.onnx            # 轻量视觉模型（9.9 MB，可选，支持自动下载）
+├── model.onnx              # 旧版视觉模型（24 MB，可选，支持自动下载）
+├── freepik-nsfw-448.onnx   # L1 精判模型（331 MB，推荐，需脚本导出）
+├── freepik-nsfw-448.json   # freepik 同名清单
+├── marqo-nsfw-384.onnx     # 备选视觉模型（22 MB，推荐，需脚本导出）
+├── marqo-nsfw-384.json     # marqo 同名清单
+├── ppocrv5/                # PP-OCRv5_mobile（约 21 MB，可选）
+│   ├── det.onnx            # 4.7 MB
+│   ├── rec.onnx            # 16 MB
+│   └── rec_dict.txt        # 73 KB
+└── qwen3-asr-0.6b/         # Qwen3-ASR-0.6B（约 1.8 GB，可选）
+    ├── model.safetensors
+    ├── config.json
+    ├── generation_config.json
+    ├── preprocessor_config.json
+    ├── tokenizer_config.json
+    ├── vocab.json
+    └── merges.txt
+```
+
+### 各模型获取方式
+
+1. **基础视觉模型 `i3` / `m2` / `d`（内置自动下载 + 可手动下载）**
+   - 非离线模式下 CLI 首次运行会自动按以下顺序查找并下载：
+     1. `--model` / `NSFWRS_ONNX_MODEL` 指定路径
+     2. 当前目录或可执行文件同级 `./model`
+     3. 本地缓存（Windows：`%LOCALAPPDATA%\nsfwrs`；Linux/macOS：`~/.cache/nsfwrs`）
+     4. 从 `https://github.com/HG-ha/nsfwrs/raw/main/model/<file>` 下载（失败自动回退 `HG-ha/nsfwpy`）；支持 `NSFWRS_USE_CHINA_MIRROR=1` 或 `NSFWRS_GITHUB_MIRROR` 自定义加速镜像。
+   - 容器离线部署建议直接手动下载到宿主机 `./models/`：
+
+   ```bash
+   mkdir -p models
+   curl -fsSL -o models/i3model.onnx \
+     https://github.com/HG-ha/nsfwrs/raw/main/model/i3model.onnx
+   # 可选：同时拉取 m2 / d
+   # curl -fsSL -o models/m2model.onnx https://github.com/HG-ha/nsfwrs/raw/main/model/m2model.onnx
+   # curl -fsSL -o models/model.onnx https://github.com/HG-ha/nsfwrs/raw/main/model/model.onnx
+   ```
+
+   > 若直接 `git clone` 仓库，请先执行 `git lfs pull`，否则 `model/*.onnx` 只是 LFS 指针文件（程序启动时会自动识别并拒绝指针文件）。
+
+2. **推荐视觉模型 `marqo` / `freepik`（无内置直链，需离线导出）**
+   - 上游许可证干净（`Marqo/nsfw-image-detection-384` Apache-2.0、`Freepik/nsfw_image_detector` MIT），在有网机器执行：
+
+   ```bash
+   pip install torch timm huggingface_hub onnx onnxruntime numpy pillow
+   python3 scripts/export_models.py --models marqo freepik --out-dir ./models
+   ```
+
+   - 导出后会自动生成 `.onnx`、同名 `.json` 清单以及 `licenses/` 审计快照。
+   - > 在 DGX Spark CUDA 上请保持 **FP32**（`marqo` 22 MB、`freepik` 331 MB）；`onnxconverter_common` FP16 在 `marqo` 上会出现 `Cast` 错误，在 `freepik` 上会 CUDA 溢出。
+
+3. **OCR 模型 `ppocrv5/`（可选，约 21 MB）**
+   - 使用 Apache-2.0 的 `PaddlePaddle/PaddleOCR` `PP-OCRv5_mobile` 导出或下载对应 ONNX 检测/识别模型与字典，放入 `./models/ppocrv5/`，确保包含 `det.onnx`、`rec.onnx`、`rec_dict.txt`（可选保留 `det.yml`、`rec.yml`），再设置 `NSFWRS_OCR_ENABLED=1` 与 `NSFWRS_OCR_DIR=/models/ppocrv5`。
+
+4. **音频 ASR 模型 `qwen3-asr-0.6b/`（可选，约 1.8 GB）**
+   - 使用 Apache-2.0 的 `Qwen/Qwen3-ASR-0.6B`：
+
+   ```bash
+   pip install huggingface_hub
+   huggingface-cli download Qwen/Qwen3-ASR-0.6B --local-dir ./models/qwen3-asr-0.6b
+   ```
+
+   - 国内可先设置 `export HF_ENDPOINT=https://hf-mirror.com`。
+
+5. **L2 视觉大模型（可选）**
+   - 不挂载在 `nsfwrs` 容器内，需独立部署 Ollama / vLLM 等服务（例如 `ollama pull qwen4:35b-a3b`），并通过 `NSFWRS_L2_URL` 与 `NSFWRS_L2_MODEL` 对接。
+
+---
+
+## 2. Docker 镜像（多架构）
 
 仓库通过 `.github/workflows/docker.yml` 在原生 `linux/amd64` 与 `linux/arm64` runner 上构建多架构 manifest，并同步推送至 **GHCR**（`ghcr.io/hg-ha/nsfwrs`）和 **Docker Hub**（若配置了对应 Secret）：
 
@@ -14,15 +91,15 @@
 
 打 `vX.Y.Z` Tag 时会额外生成 `:X.Y.Z`、`:X.Y`、`:X.Y.Z-<variant>`、`:X.Y-<variant>` 以及每次构建的 `:sha-<7>-<variant>`。
 
-## 启动方式
+## 3. 启动方式
 
-### 1. 单机 CPU（默认 SQLite）
+### 单机 CPU（默认 SQLite）
 
 ```bash
 docker compose -f deploy/docker-compose.yml up -d
 ```
 
-### 2. 单机 GPU（NVIDIA CUDA 13）
+### 单机 GPU（NVIDIA CUDA 13）
 
 支持 `linux/amd64` 与 `linux/arm64`（如 DGX Spark GB10）：
 
@@ -30,28 +107,11 @@ docker compose -f deploy/docker-compose.yml up -d
 docker compose -f deploy/docker-compose.cuda.yml up -d
 ```
 
-### 3. 多副本集群（PostgreSQL / MySQL + Redis + S3）
+### 多副本集群（PostgreSQL / MySQL + Redis + S3）
 
 详见 [deploy/README.md](../../deploy/README.md) 与 [deploy/docker-compose.cluster.yml](../../deploy/docker-compose.cluster.yml)。
 
-## 模型挂载目录
-
-模型**不**包含在镜像中，建议只读挂载到 `/models`：
-
-```text
-/models/
-├── i3model.onnx            # L1 快筛视觉模型（86 MB，必选）
-├── freepik-nsfw-448.onnx   # L1 精判模型（331 MB，可选）
-├── marqo-nsfw-384.onnx     # 备选视觉模型（22 MB，可选）
-├── ppocrv5/                # PP-OCRv5_mobile 模型与字典（约 21 MB，可选）
-└── qwen3-asr-0.6b/         # Qwen3-ASR-0.6B 模型（约 1.8 GB，可选）
-```
-
-> 在 DGX Spark CUDA 上导出 `marqo` / `freepik` 请保持 FP32；`onnxconverter_common` FP16 在 `marqo` 上会出现 `Cast` 错误，在 `freepik` 上会 CUDA 溢出。
-
-CLI 本地运行时按以下顺序查找模型：`--model` / 环境变量 → 当前目录或程序同级 `./model` → 本地缓存（Windows `%LOCALAPPDATA%\nsfwrs`，Linux/macOS `~/.cache/nsfwrs`）→ 自动下载（`d` / `m2` / `i3` 从 GitHub 下载，失败回退至 [nsfwpy](https://github.com/HG-ha/nsfwpy)）。
-
-## 常用环境变量
+## 4. 常用环境变量
 
 核心变量均以 `NSFWRS_*` 命名（部分旧模型参数兼容 `NSFWARS_*` / `NSFWPY_*` 回退）：
 
@@ -66,6 +126,7 @@ CLI 本地运行时按以下顺序查找模型：`--model` / 环境变量 → �
 | `NSFWRS_CASCADE_THRESHOLD` | 触发精判阈值 | `0.10` |
 | `NSFWRS_OFFLINE` | `1` 时物理阻断全部外网请求 | 镜像默认 `1` |
 | `NSFWRS_VERIFY_SHA256` / `NSFWRS_EXPECTED_SHA256` | 模型校验开关与期望摘要 | `1` |
+| `NSFWRS_USE_CHINA_MIRROR` / `NSFWRS_GITHUB_MIRROR` | 自动下载时的镜像加速 | 默认按时区自动判断 |
 | `NSFWRS_BATCH_SIZE` / `NSFWRS_TILING` | 批大小与自适应切块 | `4` / `1` |
 
 ### 多模态与 L2 复核

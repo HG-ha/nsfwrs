@@ -2,7 +2,84 @@
 
 # Deployment & Configuration
 
-## Docker Images (Multi-Arch)
+## 1. Downloading & Preparing Models (Read First)
+
+Models are **not** baked into binaries or Docker images. Prepare a local model directory before running offline or mounting it read-only at `/models`:
+
+```text
+/models/
+├── i3model.onnx            # L1 fast vision model (86 MB, auto-downloadable)
+├── m2model.onnx            # Lightweight vision model (9.9 MB, optional, auto-downloadable)
+├── model.onnx              # Legacy vision model (24 MB, optional, auto-downloadable)
+├── freepik-nsfw-448.onnx   # L1 refine vision model (331 MB, recommended, export via script)
+├── freepik-nsfw-448.json   # freepik sidecar manifest
+├── marqo-nsfw-384.onnx     # Alternate vision model (22 MB, recommended, export via script)
+├── marqo-nsfw-384.json     # marqo sidecar manifest
+├── ppocrv5/                # PP-OCRv5_mobile (~21 MB, optional)
+│   ├── det.onnx            # 4.7 MB
+│   ├── rec.onnx            # 16 MB
+│   └── rec_dict.txt        # 73 KB
+└── qwen3-asr-0.6b/         # Qwen3-ASR-0.6B (~1.8 GB, optional)
+    ├── model.safetensors
+    ├── config.json
+    ├── generation_config.json
+    ├── preprocessor_config.json
+    ├── tokenizer_config.json
+    ├── vocab.json
+    └── merges.txt
+```
+
+### How Each Model Is Obtained
+
+1. **Baseline vision models `i3` / `m2` / `d` (auto-download or manual)**
+   - Outside offline mode, the CLI resolves and downloads in order:
+     1. `--model` / `NSFWRS_ONNX_MODEL`
+     2. `./model` next to the cwd or executable
+     3. Local cache (`%LOCALAPPDATA%\nsfwrs` on Windows, `~/.cache/nsfwrs` on Linux/macOS)
+     4. `https://github.com/HG-ha/nsfwrs/raw/main/model/<file>` (falling back to `HG-ha/nsfwpy`); supports `NSFWRS_USE_CHINA_MIRROR=1` and `NSFWRS_GITHUB_MIRROR`.
+   - For Docker/offline deployments, download directly into `./models/`:
+
+   ```bash
+   mkdir -p models
+   curl -fsSL -o models/i3model.onnx \
+     https://github.com/HG-ha/nsfwrs/raw/main/model/i3model.onnx
+   # Optional:
+   # curl -fsSL -o models/m2model.onnx https://github.com/HG-ha/nsfwrs/raw/main/model/m2model.onnx
+   # curl -fsSL -o models/model.onnx https://github.com/HG-ha/nsfwrs/raw/main/model/model.onnx
+   ```
+
+   > If cloning via Git, run `git lfs pull`; otherwise `model/*.onnx` files are LFS pointers (rejected safely at startup).
+
+2. **Recommended modern vision models `marqo` / `freepik` (exported offline)**
+   - Permissive upstream licenses (`Marqo/nsfw-image-detection-384` Apache-2.0, `Freepik/nsfw_image_detector` MIT). Run on a machine with internet access:
+
+   ```bash
+   pip install torch timm huggingface_hub onnx onnxruntime numpy pillow
+   python3 scripts/export_models.py --models marqo freepik --out-dir ./models
+   ```
+
+   - Writes `.onnx`, sidecar `.json` manifests, and `licenses/` snapshots.
+   - > Keep **FP32** on DGX Spark CUDA (`marqo` 22 MB, `freepik` 331 MB); `onnxconverter_common` FP16 caused `Cast` errors on `marqo` and CUDA overflow on `freepik`.
+
+3. **OCR model `ppocrv5/` (optional, ~21 MB)**
+   - Export or download Apache-2.0 `PaddlePaddle/PaddleOCR` `PP-OCRv5_mobile` ONNX detection/recognition models and dictionary into `./models/ppocrv5/` with `det.onnx`, `rec.onnx`, and `rec_dict.txt` (optionally `det.yml` / `rec.yml`), then set `NSFWRS_OCR_ENABLED=1` and `NSFWRS_OCR_DIR=/models/ppocrv5`.
+
+4. **Audio ASR model `qwen3-asr-0.6b/` (optional, ~1.8 GB)**
+   - Download Apache-2.0 `Qwen/Qwen3-ASR-0.6B`:
+
+   ```bash
+   pip install huggingface_hub
+   huggingface-cli download Qwen/Qwen3-ASR-0.6B --local-dir ./models/qwen3-asr-0.6b
+   ```
+
+   - Optional mirror in mainland China: `export HF_ENDPOINT=https://hf-mirror.com`.
+
+5. **L2 VLM review (optional)**
+   - Hosted separately from the `nsfwrs` container (e.g. `ollama pull qwen4:35b-a3b`), connected via `NSFWRS_L2_URL` and `NSFWRS_L2_MODEL`.
+
+---
+
+## 2. Docker Images (Multi-Arch)
 
 GitHub Actions (`.github/workflows/docker.yml`) builds native `linux/amd64` and `linux/arm64` manifests and publishes to both **GHCR** (`ghcr.io/hg-ha/nsfwrs`) and **Docker Hub** (when configured):
 
@@ -14,15 +91,15 @@ GitHub Actions (`.github/workflows/docker.yml`) builds native `linux/amd64` and 
 
 Pushing a `vX.Y.Z` tag also publishes `:X.Y.Z`, `:X.Y`, `:X.Y.Z-<variant>`, `:X.Y-<variant>`, and every build pushes `:sha-<7>-<variant>`.
 
-## Running
+## 3. Running
 
-### 1. Single-Node CPU (default SQLite)
+### Single-Node CPU (default SQLite)
 
 ```bash
 docker compose -f deploy/docker-compose.yml up -d
 ```
 
-### 2. Single-Node GPU (NVIDIA CUDA 13)
+### Single-Node GPU (NVIDIA CUDA 13)
 
 Supports both `linux/amd64` and `linux/arm64` (including DGX Spark GB10):
 
@@ -30,28 +107,11 @@ Supports both `linux/amd64` and `linux/arm64` (including DGX Spark GB10):
 docker compose -f deploy/docker-compose.cuda.yml up -d
 ```
 
-### 3. Multi-Replica Cluster (PostgreSQL / MySQL + Redis + S3)
+### Multi-Replica Cluster (PostgreSQL / MySQL + Redis + S3)
 
 See [deploy/README.en.md](../../deploy/README.en.md) and [deploy/docker-compose.cluster.yml](../../deploy/docker-compose.cluster.yml).
 
-## Model Layout
-
-Models are **not** baked into images; mount them read-only at `/models`:
-
-```text
-/models/
-├── i3model.onnx            # L1 fast vision model (86 MB, required)
-├── freepik-nsfw-448.onnx   # L1 refine vision model (331 MB, optional)
-├── marqo-nsfw-384.onnx     # Alternate vision model (22 MB, optional)
-├── ppocrv5/                # PP-OCRv5_mobile models & dict (~21 MB, optional)
-└── qwen3-asr-0.6b/         # Qwen3-ASR-0.6B weights (~1.8 GB, optional)
-```
-
-> Keep FP32 when exporting `marqo` / `freepik` for DGX Spark CUDA; `onnxconverter_common` FP16 caused `Cast` errors on `marqo` and CUDA overflow on `freepik`.
-
-For CLI runs, models resolve in order: `--model` / env → `./model` next to cwd or binary → local cache (`%LOCALAPPDATA%\nsfwrs` on Windows, `~/.cache/nsfwrs` on Linux/macOS) → download (`d` / `m2` / `i3` from GitHub, falling back to [nsfwpy](https://github.com/HG-ha/nsfwpy)).
-
-## Key Environment Variables
+## 4. Key Environment Variables
 
 Variables use the `NSFWRS_*` prefix (`NSFWARS_*` / `NSFWPY_*` fallbacks remain on legacy model vars):
 
@@ -66,6 +126,7 @@ Variables use the `NSFWRS_*` prefix (`NSFWARS_*` / `NSFWPY_*` fallbacks remain o
 | `NSFWRS_CASCADE_THRESHOLD` | Escalation threshold | `0.10` |
 | `NSFWRS_OFFLINE` | Block all outbound requests when `1` | `1` in Docker images |
 | `NSFWRS_VERIFY_SHA256` / `NSFWRS_EXPECTED_SHA256` | Model SHA-256 verification | `1` |
+| `NSFWRS_USE_CHINA_MIRROR` / `NSFWRS_GITHUB_MIRROR` | Mirror override for auto-download | Auto-detected by timezone |
 | `NSFWRS_BATCH_SIZE` / `NSFWRS_TILING` | Batch size & adaptive tiling | `4` / `1` |
 
 ### Multimodal & L2 Review

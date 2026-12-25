@@ -7,6 +7,7 @@ on:
     paths-ignore:
       - '**/*.md'
       - 'LICENSE'
+      - 'assets/**'
     tags:
       - 'v*'
   pull_request:
@@ -15,6 +16,7 @@ on:
     paths-ignore:
       - '**/*.md'
       - 'LICENSE'
+      - 'assets/**'
   workflow_dispatch:
 
 concurrency:

@@ -2,19 +2,37 @@
 
 # Benchmarks & Sizing
 
-Host: DGX Spark (`aarch64` / `20 vCPU`). Images exclude model weights; benchmarks mount `i3 + freepik + PP-OCRv5 + Qwen3-ASR-0.6B` read-only.
+Host: DGX Spark (`aarch64` / `20 vCPU` / GB10 CUDA 13). Images exclude model weights; both suites mount `i3 + freepik + PP-OCRv5 + Qwen3-ASR-0.6B` read-only and run the exact same harness with `err=0`.
 
 ## Size & Footprint
 
 | Metric | `nsfwrs:cpu` | `nsfwrs:cuda13` |
 | --- | --- | --- |
-| Image size | **`593 MB`** (`593,418,271` bytes) | **`2.84 GB`** |
-| Binary size | `38 MB` (`/usr/local/bin/nsfwrs`) | — |
-| Cold start (4 models) | `1.66 s` (`1656 ms`) | — |
-| RAM (20 vCPU idle → post-load) | `2.74 GiB` → `3.26 GiB` | — |
-| RAM (4 vCPU idle → post-load) | `2.53 GiB` → `2.88 GiB` | — |
+| Image size | **`593 MB`** (`593,418,271` bytes) | **`2.84 GB`** (`2,843,438,914` bytes) |
+| Binary size | `38 MB` (`/usr/local/bin/nsfwrs`) | `35 MB` + CUDA/TRT provider `.so` (~`138 MB`) |
+| Cold start (4 models) | `1.66 s` (`1656 ms`) | `2.09 s` (`2093 ms`) |
+| RAM (idle → post-load) | `2.74 → 3.26 GiB` (4 vCPU: `2.53 → 2.88 GiB`) | `2.66 → 3.88 GiB` (GB10 unified memory) |
 
-## Concurrency: `nsfwrs:cpu` (`20 vCPU`, `max_conc=4`, `asr_threads=8`)
+## `nsfwrs:cuda13` (GB10 CUDA 13, `max_conc=4`, `asr_threads=8`)
+
+| Workload | Conc `c` | `n` | QPS | p50 | p95 | max | Stage |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: | --- |
+| Image vision only (no cache) | 1 | 16 | `49.98` | `20.0 ms` | `21.9 ms` | `22.1 ms` | `l1-fast-pass` |
+| Image vision only (no cache) | 2 | 16 | `94.56` | `19.2 ms` | `21.9 ms` | `36.2 ms` | `l1-fast-pass` |
+| Image vision only (no cache) | 4 | 16 | `157.65` | `20.9 ms` | `30.5 ms` | `39.6 ms` | `l1-fast-pass` |
+| Image vision only (no cache) | 8 | 16 | **`181.63`** | **`36.0 ms`** | `50.3 ms` | `54.6 ms` | `l1-fast-pass` |
+| Image vision+OCR+QR (no cache) | 1 | 16 | `8.36` | `113.1 ms` | `139.9 ms` | `176.0 ms` | `l1-fast-pass+ocr` |
+| Image vision+OCR+QR (no cache) | 2 | 16 | `16.68` | `113.8 ms` | `138.2 ms` | `145.3 ms` | `l1-fast-pass+ocr` |
+| Image vision+OCR+QR (no cache) | 4 | 16 | `21.03` | `175.4 ms` | `205.8 ms` | `247.7 ms` | `l1-fast-pass+ocr` |
+| Image vision+OCR+QR (no cache) | 8 | 16 | **`21.26`** | `326.6 ms` | `394.0 ms` | `440.6 ms` | `l1-fast-pass+ocr` |
+| Image hot cache (SQLite) | 8 | 64 | **`750.47`** | `8.8 ms` | `13.9 ms` | `14.2 ms` | `l0-cache` |
+| Text rules | 8 | 64 | `1873.82` | `2.7 ms` | `13.2 ms` | `13.8 ms` | `review` |
+| Text rules | 16 | 64 | **`1998.54`** | `3.8 ms` | `16.2 ms` | `17.8 ms` | `review` |
+| Audio ASR (0.6B, CPU) | 1 | 8 | **`1.57`** | `622.7 ms` | `785.5 ms` | `785.5 ms` | `asr+text-rule` |
+| Audio ASR (0.6B, CPU) | 2 | 8 | `1.54` | `1334.6 ms` | `1452.7 ms` | `1452.7 ms` | `asr+text-rule` |
+| Audio ASR (0.6B, CPU) | 4 | 8 | `1.42` | `2545.2 ms` | `3230.2 ms` | `3230.2 ms` | `asr+text-rule` |
+
+## `nsfwrs:cpu` (`20 vCPU`, `max_conc=4`, `asr_threads=8`)
 
 | Workload | Conc `c` | `n` | QPS | p50 | p95 | max | Stage |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | --- |
@@ -33,7 +51,7 @@ Host: DGX Spark (`aarch64` / `20 vCPU`). Images exclude model weights; benchmark
 | Audio ASR (0.6B) | 2 | 8 | `1.45` | `1383.9 ms` | `1602.3 ms` | `1602.3 ms` | `asr+text-rule` |
 | Audio ASR (0.6B) | 4 | 8 | `1.39` | `2905.8 ms` | `3008.9 ms` | `3008.9 ms` | `asr+text-rule` |
 
-## Concurrency: `nsfwrs:cpu` (`--cpus=4`, `max_conc=2`, `asr_threads=4`)
+## `nsfwrs:cpu` (`--cpus=4`, `max_conc=2`, `asr_threads=4`)
 
 | Workload | Conc `c` | `n` | QPS | p50 | p95 | max |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -45,16 +63,20 @@ Host: DGX Spark (`aarch64` / `20 vCPU`). Images exclude model weights; benchmark
 | Audio ASR (0.6B) | 2 | 6 | `0.46` | `4314.5 ms` | `4522.4 ms` | `4522.4 ms` |
 | Text rules | 8 | 48 | **`1386.37`** | `2.1 ms` | `22.1 ms` | `25.1 ms` |
 
-## Video & Audio (`nsfwrs:cpu` vs `nsfwrs:cuda13`)
+## Head-to-Head Summary (CPU vs CUDA 13)
 
-| Sample | `nsfwrs:cpu` (20 vCPU) | `nsfwrs:cuda13` |
-| --- | --- | --- |
-| `test_4ch.mp4` (4-channel) | `2.34 s` | **`1.24 s`** |
-| `test_4ch.mp4` (vision only) | `1.99 s` | — |
-| `test_cn_spam.aiff` (ASR 0.6B) | `912 ms` (single) / `619 ms` (steady) | `629–743 ms` (also runs on CPU) |
+| Workload | `nsfwrs:cpu` (20 vCPU) | `nsfwrs:cuda13` (GB10) | Speedup |
+| --- | :---: | :---: | :---: |
+| Image vision `c=1` | `14.72 QPS` (`67.6 ms`) | **`49.98 QPS`** (`20.0 ms`) | **3.4×** |
+| Image vision `c=8` | `20.61 QPS` (`381.7 ms`) | **`181.63 QPS`** (`36.0 ms`) | **8.8×** (10.6× lower p50) |
+| Image vision+OCR+QR `c=8` | `10.49 QPS` (`668.6 ms`) | **`21.26 QPS`** (`326.6 ms`) | **2.0×** |
+| Video vision only (`test_4ch.mp4`) | `1,986 ms` | **`363 ms`** | **5.5×** |
+| Video 4-channel (`test_4ch.mp4`) | `2,338 ms` | **`876 ms`** | **2.7×** |
+| Audio ASR (`0.6B`, CPU in both) | `618.8 ms` (`1.62 QPS`) | `622.7 ms` (`1.57 QPS`) | `1.0×` |
+| Text rules `c=16` | `1,953 QPS` | `1,999 QPS` | `1.0×` |
 
 ## Sizing Guidance
 
-1. **Small/medium image & text traffic**: Multiple `4 vCPU / 4 GiB` `nsfwrs:cpu` replicas reach `75%–90%` of 20 vCPU throughput per core and scale far better horizontally than raising `max_conc` on a single container.
-2. **Heavy video or local L2 VLM review**: Run `nsfwrs:cuda13` on GPU nodes.
+1. **High-concurrency vision / heavy video / local L2 VLM**: Use `nsfwrs:cuda13` on GPU nodes (**8.8×** vision QPS at `c=8`, **5.5×** faster video vision).
+2. **Small/medium image & text traffic**: Multiple `4 vCPU / 4 GiB` `nsfwrs:cpu` replicas reach `75%–90%` of 20 vCPU throughput per core with zero GPU driver overhead.
 3. **High-volume audio ASR**: The current `qwen-asr` backend runs on CPU in both images and scales strongly with core count (`8` threads `619 ms` vs `4` threads `2.04 s`); isolate ASR onto dedicated 8+ vCPU replicas.

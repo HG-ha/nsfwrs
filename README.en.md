@@ -43,18 +43,30 @@ Embedded zero-CDN React 19 console (`GET /ui`, UI currently in Simplified Chines
 ## Quick Start
 
 ```bash
-# Single-node CPU (mount models, data, and config)
-docker compose -f deploy/docker-compose.yml up -d
+# 1. Download models (images exclude weights; use --all to include PP-OCRv5 & Qwen3-ASR-0.6B)
+./scripts/download_models.sh --vision
+# Or without cloning the repo:
+# mkdir -p models && curl -fsSL -o models/i3model.onnx \
+#   https://github.com/HG-ha/nsfwrs/raw/main/model/i3model.onnx
 
-# Single-node GPU (NVIDIA CUDA 13, amd64 / arm64)
-docker compose -f deploy/docker-compose.cuda.yml up -d
+# 2. Pull & run the CPU image (multi-arch: amd64 / arm64; grant uid 10001 write access to data on Linux)
+mkdir -p data && sudo chown -R 10001:10001 data 2>/dev/null || true
+docker pull ghcr.io/hg-ha/nsfwrs:cpu
+docker run -d --name nsfwrs -p 18080:18080 \
+  -v "$PWD/models:/models:ro" -v "$PWD/data:/data" \
+  -e NSFWRS_MODEL_TYPE=i3 -e NSFWRS_ONNX_MODEL=/models/i3model.onnx \
+  ghcr.io/hg-ha/nsfwrs:cpu
 
-# CLI usage
-nsfwrs image.jpg
-nsfwrs video.mp4 --fps 1.0 -f 120
+# GPU variant (NVIDIA CUDA 13, amd64 / arm64)
+docker pull ghcr.io/hg-ha/nsfwrs:cuda13
+# Or via Docker Compose:
+# docker compose -f deploy/docker-compose.yml up -d
+# docker compose -f deploy/docker-compose.cuda.yml up -d
+
+# Open the console at http://127.0.0.1:18080/ui
 ```
 
-> Models are **not** bundled inside binaries or Docker images. Mount them at `/models` (or let the CLI download `d` / `m2` / `i3` on demand).
+> Prebuilt Linux / Windows binaries are available on [Releases](https://github.com/HG-ha/nsfwrs/releases). Use tag `cpu-lite` for CPU without ASR. See [Deployment & Config](docs/en/deployment.md) for `marqo` / `freepik` exports, mirror options, and all environment variables.
 
 ## Documentation
 

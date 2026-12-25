@@ -43,18 +43,30 @@
 ## 快速开始
 
 ```bash
-# 单机 CPU（外部挂载模型、数据与配置目录）
-docker compose -f deploy/docker-compose.yml up -d
+# 1. 下载模型（镜像不含模型；--all 同时拉取 PP-OCRv5 与 Qwen3-ASR-0.6B）
+./scripts/download_models.sh --vision
+# 未克隆仓库也可直接下载基础视觉模型：
+# mkdir -p models && curl -fsSL -o models/i3model.onnx \
+#   https://github.com/HG-ha/nsfwrs/raw/main/model/i3model.onnx
 
-# 单机 GPU（NVIDIA CUDA 13，支持 amd64 / arm64）
-docker compose -f deploy/docker-compose.cuda.yml up -d
+# 2. 拉取并启动 CPU 镜像（amd64 / arm64 自动匹配；Linux 宿主机需授权 uid 10001 写 data）
+mkdir -p data && sudo chown -R 10001:10001 data 2>/dev/null || true
+docker pull ghcr.io/hg-ha/nsfwrs:cpu
+docker run -d --name nsfwrs -p 18080:18080 \
+  -v "$PWD/models:/models:ro" -v "$PWD/data:/data" \
+  -e NSFWRS_MODEL_TYPE=i3 -e NSFWRS_ONNX_MODEL=/models/i3model.onnx \
+  ghcr.io/hg-ha/nsfwrs:cpu
 
-# CLI 直接检测
-nsfwrs image.jpg
-nsfwrs video.mp4 --fps 1.0 -f 120
+# GPU 版（NVIDIA CUDA 13，amd64 / arm64）
+docker pull ghcr.io/hg-ha/nsfwrs:cuda13
+# 或使用仓库内编排：
+# docker compose -f deploy/docker-compose.yml up -d
+# docker compose -f deploy/docker-compose.cuda.yml up -d
+
+# 启动后访问控制台：http://127.0.0.1:18080/ui
 ```
 
-> 模型文件**不**打进二进制或 Docker 镜像，需通过 `/models` 挂载（或由 CLI 按需下载 `d` / `m2` / `i3`）。
+> 也可以直接从 [Releases](https://github.com/HG-ha/nsfwrs/releases) 下载 Linux / Windows 可执行文件；精简无 ASR 镜像标签为 `cpu-lite`，更多模型（`marqo` / `freepik`）、国内镜像加速与环境变量见 [部署与配置](docs/zh/deployment.md)。
 
 ## 文档导航
 

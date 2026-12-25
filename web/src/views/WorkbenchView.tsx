@@ -1066,14 +1066,13 @@ export function WorkbenchView() {
                   className={`q-item ${it.id === selectedId ? "active" : ""}`}
                   onClick={() => setSelectedId(it.id)}
                 >
-                  <div className="q-thumb">
+                  <div className={`q-thumb ${blurOn ? "blur" : ""}`}>
                     {it.kind === "img" ? (
                       <img
                         src={it.thumbUrl || it.url}
                         alt=""
                         loading="lazy"
                         decoding="async"
-                        className={blurOn ? "blurred" : ""}
                       />
                     ) : (
                       <span style={{ fontSize: 10, color: "var(--text-2)" }}>VIDEO</span>
@@ -1119,23 +1118,30 @@ export function WorkbenchView() {
               </div>
             </div>
           ) : selected.kind === "img" ? (
-            <div className={`media-frame ${zoomed ? "zoomed" : ""}`}>
+            <div className={`media-frame ${zoomed ? "zoomed" : ""} ${blurOn ? "blur" : ""}`}>
               <img
                 src={selected.url}
                 alt={selected.file.name}
-                className={`stage-media ${blurOn ? "blurred" : ""}`}
+                className="stage-media"
                 onClick={() => setZoomed((z) => !z)}
               />
+              {blurOn && (
+                <div className="blur-pill">
+                  <span>已遮罩预览 · 按 B 切换</span>
+                </div>
+              )}
             </div>
           ) : (
             <div style={{ width: "100%", maxWidth: 820, display: "flex", flexDirection: "column", gap: 12 }}>
-              <video
-                ref={videoRef}
-                src={selected.url}
-                controls
-                className={`stage-media ${blurOn ? "blurred" : ""}`}
-                style={{ width: "100%", maxHeight: "52vh", borderRadius: 10, background: "#000" }}
-              />
+              <div className={`media-frame ${blurOn ? "blur" : ""}`} style={{ width: "100%" }}>
+                <video
+                  ref={videoRef}
+                  src={selected.url}
+                  controls
+                  className="stage-media"
+                  style={{ width: "100%", maxHeight: "52vh", background: "#000" }}
+                />
+              </div>
               {selected.data?.frames && selected.data.frames.length > 0 && (
                 <TimelineSvg
                   frames={selected.data.frames}
@@ -1155,9 +1161,9 @@ export function WorkbenchView() {
                         className="kf-card"
                         onClick={() => seekVideo(Number(f.time) || 0)}
                       >
-                        <div className="kf-img">
+                        <div className={`kf-img ${blurOn ? "blur" : ""}`}>
                           {thumb ? (
-                            <img src={thumb} alt="" className={blurOn ? "blurred" : ""} />
+                            <img src={thumb} alt="" />
                           ) : (
                             <span style={{ fontSize: 10, color: "var(--text-3)" }}>{key}s</span>
                           )}

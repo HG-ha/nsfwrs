@@ -517,7 +517,7 @@ export function AdminView() {
               <div className="field">
                 <label>证据留痕级别</label>
                 <select value={pEvMode} onChange={(e) => setPEvMode(e.target.value)}>
-                  <option value="thumb_blur">打码缩略图 (thumb_blur)</option>
+                  <option value="thumb_blur">缩略图 · 预览默认打码 (thumb_blur)</option>
                   <option value="compressed">压缩缩略图 (compressed)</option>
                   <option value="none">不留存图片 (none)</option>
                 </select>

@@ -94,16 +94,22 @@ export function EvidenceModal() {
           </button>
         </div>
 
-        <div className="evidence-frame">
+        <div className={`ev-preview-frame ${blurred ? "blurred" : ""}`}>
           {loading && <span style={{ color: "var(--text-3)" }}>加载证据中…</span>}
           {!loading && err && <span style={{ color: "var(--block)" }}>{err}</span>}
           {!loading && !err && blobUrl && (
-            <img
-              src={blobUrl}
-              alt={`evidence-${evidenceTarget.auditId}`}
-              className={blurred ? "blurred" : ""}
-              style={{ maxHeight: "62vh", maxWidth: "100%", borderRadius: 8 }}
-            />
+            <>
+              <img
+                src={blobUrl}
+                alt={`evidence-${evidenceTarget.auditId}`}
+                style={{ borderRadius: 8 }}
+              />
+              {blurred && (
+                <div className="blur-pill">
+                  <span>已打码预览</span>
+                </div>
+              )}
+            </>
           )}
         </div>
 

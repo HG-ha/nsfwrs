@@ -38,6 +38,8 @@ pub struct JobRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub risk_score: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub audit_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
@@ -104,6 +106,7 @@ impl JobRegistry {
             decision: None,
             action: None,
             risk_score: None,
+            audit_id: None,
             error: None,
         };
         if let Ok(mut g) = self.inner.lock() {
@@ -122,6 +125,14 @@ impl JobRegistry {
                 rec.status = status.to_string();
                 rec.stage = stage.to_string();
                 rec.elapsed_ms = (now_ms() - rec.started_ms).max(0) as f64;
+            }
+        }
+    }
+
+    pub fn set_audit_id(&self, id: &str, audit_id: i64) {
+        if let Ok(mut g) = self.inner.lock() {
+            if let Some(rec) = g.active.get_mut(id) {
+                rec.audit_id = Some(audit_id);
             }
         }
     }
@@ -256,6 +267,14 @@ pub struct JobGuard {
 }
 
 impl JobGuard {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn set_audit_id(&self, audit_id: i64) {
+        self.registry.set_audit_id(&self.id, audit_id);
+    }
+
     pub fn set_stage(&self, status: &str, stage: &str) {
         self.registry.update(&self.id, status, stage);
     }

@@ -12,7 +12,6 @@ import { ReviewQueueView } from "./views/ReviewQueueView";
 import { ListsView } from "./views/ListsView";
 import { PoliciesView } from "./views/PoliciesView";
 import { AuditLogsView } from "./views/AuditLogsView";
-import { JobsView } from "./views/JobsView";
 import { AdminView } from "./views/AdminView";
 import { SettingsView } from "./views/SettingsView";
 import { ApiDocsView } from "./views/ApiDocsView";
@@ -33,8 +32,9 @@ export function App() {
         {activeTab === "review" && <ReviewQueueView />}
         {activeTab === "lists" && <ListsView />}
         {activeTab === "policies" && <PoliciesView />}
-        {activeTab === "audit" && <AuditLogsView />}
-        {activeTab === "jobs" && <JobsView />}
+        {(activeTab === "audit" || activeTab === "jobs") && (
+          <AuditLogsView initialSubTab={activeTab === "jobs" ? "live" : "audit"} />
+        )}
         {activeTab === "admin" && <AdminView />}
         {activeTab === "settings" && <SettingsView />}
         {activeTab === "apidocs" && <ApiDocsView />}

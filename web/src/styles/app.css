@@ -1274,6 +1274,9 @@
     background-image: var(--select-arrow); background-repeat: no-repeat;
     background-position: right 9px center; background-size: 12px 12px;
   }
+  select::picker-icon { display: none; }
+  select::-ms-expand { display: none; }
+
   .sel:hover, .txt-input:hover { border-color: var(--border-strong); }
   .txt-input { height: 30px; padding: 0 10px; }
   .txt-area {

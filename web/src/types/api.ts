@@ -425,6 +425,7 @@ export interface JobSnapshotItem {
   started_at: number;
   finished_at?: number | null;
   elapsed_ms?: number | null;
+  audit_id?: number | null;
 }
 
 export interface JobsResponse {

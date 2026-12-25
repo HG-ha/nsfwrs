@@ -813,6 +813,16 @@ impl ModerationStore {
     ) -> Result<Vec<(AuditLogEntry, i64, String, Option<i64>)>, NsfwError> {
         let conn = self.conn.lock().map_err(|_| NsfwError::DbError("store lock poisoned".into()))?;
         let clause = project_filter_clause("project_id", allowed);
+        let stage_pat = f.stage.as_deref().map(|s| format!("%{}%", s.to_lowercase()));
+        let has_ev = f.has_evidence.map(|b| if b { 1i64 } else { 0i64 });
+        let q_trimmed = f.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let (q_id, q_pat): (Option<i64>, Option<String>) = match q_trimmed {
+            Some(s) if s.starts_with('#') && s.len() > 1 && s[1..].chars().all(|c| c.is_ascii_digit()) => {
+                (s[1..].parse::<i64>().ok(), None)
+            }
+            Some(s) => (None, Some(format!("%{}%", s.to_lowercase()))),
+            None => (None, None),
+        };
         let sql = format!(
             r#"
             SELECT id, ts, media_type, sha256, dhash, profile, trust_level, decision, action, l1_decision, risk_score, stage, model, cloud_request_id, summary_json, project_id, actor, evidence_id
@@ -821,15 +831,31 @@ impl ModerationStore {
               AND (?1 IS NULL OR profile = ?1)
               AND (?2 IS NULL OR decision = ?2)
               AND (?3 IS NULL OR media_type = ?3)
+              AND (?4 IS NULL OR LOWER(stage) LIKE ?4)
+              AND (?5 IS NULL OR ts >= ?5)
+              AND (?6 IS NULL OR (?6 = 1 AND evidence_id IS NOT NULL) OR (?6 = 0 AND evidence_id IS NULL))
+              AND (?7 IS NULL OR id = ?7)
+              AND (?8 IS NULL OR LOWER(sha256) LIKE ?8 OR LOWER(COALESCE(dhash,'')) LIKE ?8 OR LOWER(COALESCE(actor,'')) LIKE ?8 OR LOWER(COALESCE(model,'')) LIKE ?8 OR LOWER(stage) LIKE ?8 OR LOWER(COALESCE(cloud_request_id,'')) LIKE ?8 OR LOWER(COALESCE(summary_json,'')) LIKE ?8)
             ORDER BY id DESC
-            LIMIT ?4 OFFSET ?5
+            LIMIT ?9 OFFSET ?10
             "#,
             clause
         );
         let mut stmt = conn.prepare(&sql).map_err(|e| NsfwError::DbError(e.to_string()))?;
         let rows = stmt
             .query_map(
-                params![f.profile.as_deref(), f.decision.as_deref(), f.media_type.as_deref(), f.limit.clamp(1, 500) as i64, f.offset as i64],
+                params![
+                    f.profile.as_deref(),
+                    f.decision.as_deref(),
+                    f.media_type.as_deref(),
+                    stage_pat.as_deref(),
+                    f.ts_from,
+                    has_ev,
+                    q_id,
+                    q_pat.as_deref(),
+                    f.limit.clamp(1, 500) as i64,
+                    f.offset as i64
+                ],
                 |r| {
                     Ok((
                         AuditLogEntry {
@@ -870,6 +896,16 @@ impl ModerationStore {
     ) -> Result<u64, NsfwError> {
         let conn = self.conn.lock().map_err(|_| NsfwError::DbError("store lock poisoned".into()))?;
         let clause = project_filter_clause("project_id", allowed);
+        let stage_pat = f.stage.as_deref().map(|s| format!("%{}%", s.to_lowercase()));
+        let has_ev = f.has_evidence.map(|b| if b { 1i64 } else { 0i64 });
+        let q_trimmed = f.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let (q_id, q_pat): (Option<i64>, Option<String>) = match q_trimmed {
+            Some(s) if s.starts_with('#') && s.len() > 1 && s[1..].chars().all(|c| c.is_ascii_digit()) => {
+                (s[1..].parse::<i64>().ok(), None)
+            }
+            Some(s) => (None, Some(format!("%{}%", s.to_lowercase()))),
+            None => (None, None),
+        };
         let sql = format!(
             r#"
             SELECT COUNT(*)
@@ -878,13 +914,27 @@ impl ModerationStore {
               AND (?1 IS NULL OR profile = ?1)
               AND (?2 IS NULL OR decision = ?2)
               AND (?3 IS NULL OR media_type = ?3)
+              AND (?4 IS NULL OR LOWER(stage) LIKE ?4)
+              AND (?5 IS NULL OR ts >= ?5)
+              AND (?6 IS NULL OR (?6 = 1 AND evidence_id IS NOT NULL) OR (?6 = 0 AND evidence_id IS NULL))
+              AND (?7 IS NULL OR id = ?7)
+              AND (?8 IS NULL OR LOWER(sha256) LIKE ?8 OR LOWER(COALESCE(dhash,'')) LIKE ?8 OR LOWER(COALESCE(actor,'')) LIKE ?8 OR LOWER(COALESCE(model,'')) LIKE ?8 OR LOWER(stage) LIKE ?8 OR LOWER(COALESCE(cloud_request_id,'')) LIKE ?8 OR LOWER(COALESCE(summary_json,'')) LIKE ?8)
             "#,
             clause
         );
         let total: i64 = conn
             .query_row(
                 &sql,
-                params![f.profile.as_deref(), f.decision.as_deref(), f.media_type.as_deref()],
+                params![
+                    f.profile.as_deref(),
+                    f.decision.as_deref(),
+                    f.media_type.as_deref(),
+                    stage_pat.as_deref(),
+                    f.ts_from,
+                    has_ev,
+                    q_id,
+                    q_pat.as_deref()
+                ],
                 |r| r.get(0),
             )
             .map_err(|e| NsfwError::DbError(e.to_string()))?;
@@ -1483,6 +1533,24 @@ mod tests {
         // Admin sees both.
         let all = store.query_audit_scoped(&AuditFilter { limit: 10, ..Default::default() }, None).unwrap();
         assert_eq!(all.len(), 2);
+
+        // Extended AuditFilter: has_evidence, q (by #id / sha / actor), stage substring, ts_from.
+        let with_ev = store.query_audit_scoped(&AuditFilter { has_evidence: Some(true), limit: 10, ..Default::default() }, None).unwrap();
+        assert_eq!(with_ev.len(), 1);
+        assert_eq!(with_ev[0].0.id, a2);
+        let no_ev = store.query_audit_scoped(&AuditFilter { has_evidence: Some(false), limit: 10, ..Default::default() }, None).unwrap();
+        assert_eq!(no_ev.len(), 1);
+        let by_id = store.query_audit_scoped(&AuditFilter { q: Some(format!("#{}", a2)), limit: 10, ..Default::default() }, None).unwrap();
+        assert_eq!(by_id.len(), 1);
+        assert_eq!(by_id[0].0.id, a2);
+        let by_missing_id = store.query_audit_scoped(&AuditFilter { q: Some("#999".into()), limit: 10, ..Default::default() }, None).unwrap();
+        assert_eq!(by_missing_id.len(), 0);
+        let by_actor = store.query_audit_scoped(&AuditFilter { q: Some("ALICE".into()), limit: 10, ..Default::default() }, None).unwrap();
+        assert_eq!(by_actor.len(), 1);
+        let by_stage = store.query_audit_scoped(&AuditFilter { stage: Some("l1".into()), limit: 10, ..Default::default() }, None).unwrap();
+        assert_eq!(by_stage.len(), 2);
+        let future = store.query_audit_scoped(&AuditFilter { ts_from: Some(now_unix_secs() + 3600), limit: 10, ..Default::default() }, None).unwrap();
+        assert_eq!(future.len(), 0);
 
         // Dashboard metrics respect scoping and aggregate cleanly.
         let d_all = store.dashboard_metrics_scoped(None, 7, 480).unwrap();

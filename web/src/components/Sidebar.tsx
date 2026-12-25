@@ -12,7 +12,6 @@ import {
   IconInbox,
   IconKey,
   IconMic,
-  IconMonitor,
   IconMoon,
   IconSettings,
   IconSidebarToggle,
@@ -47,7 +46,6 @@ const NAV_GROUPS: Array<{ label: string; items: NavDef[] }> = [
       { id: "lists", label: "黑白名单", icon: <IconHash /> },
       { id: "policies", label: "策略与词库", icon: <IconSliders /> },
       { id: "audit", label: "审计日志", icon: <IconActivity /> },
-      { id: "jobs", label: "任务中心", icon: <IconMonitor /> },
     ],
   },
   {
@@ -168,7 +166,7 @@ export function Sidebar() {
                   {item.id === "review" && pendingReviews > 0 && (
                     <span className="nav-badge">{pendingReviews}</span>
                   )}
-                  {item.id === "jobs" && activeJobs > 0 && (
+                  {item.id === "audit" && activeJobs > 0 && (
                     <span className="nav-badge live">{activeJobs}</span>
                   )}
                 </button>

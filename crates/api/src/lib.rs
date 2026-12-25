@@ -1403,12 +1403,13 @@ async fn classify_v2(
                         stage: "l0-cache",
                         model: payload["model"].as_str(),
                         cloud_request_id: payload["cloud_review"]["request_id"].as_str(),
-                        summary_json: r#"{"cache_hit":true}"#,
-                    })
-                    .await
-                    .ok();
+                    summary_json: &json!({"cache_hit": true, "job_id": job.id()}).to_string(),
+                })
+                .await
+                .ok();
                 let mut linked_ev_url: Option<String> = None;
                 if let Some(aid) = audit_id {
+                    job.set_audit_id(aid);
                     state.store.tag_audit_project(aid, project_id, &auth.actor).await;
                     if let Some(ev_id) = origin_evidence_id {
                         if state.store.link_audit_evidence(aid, ev_id).await.is_ok() {
@@ -1839,6 +1840,7 @@ async fn classify_v2(
     let total_elapsed = ms_since(wall_start);
 
     let summary = json!({
+        "job_id": job.id(),
         "tiles_checked": l1_result.tiles_checked,
         "l1_profile_decision": l1_profile_decision,
         "review_policy": active_review_policy.as_str(),
@@ -1866,6 +1868,7 @@ async fn classify_v2(
         .await
         .ok();
     if let Some(aid) = audit_id {
+        job.set_audit_id(aid);
         state.store.tag_audit_project(aid, project_id, &auth.actor).await;
     }
 
@@ -2924,6 +2927,7 @@ async fn classify_video(
             model: Some(&state.detector.spec().name),
             cloud_request_id: None,
             summary_json: &json!({
+                "job_id": job.id(),
                 "duration": result.metadata.duration,
                 "processed_frames": result.metadata.processed_frames,
                 "full_coverage": result.metadata.full_coverage,
@@ -2935,6 +2939,7 @@ async fn classify_video(
         .await
         .ok();
     if let Some(aid) = audit_id {
+        job.set_audit_id(aid);
         state.store.tag_audit_project(aid, project_id, &auth.actor).await;
     }
 
@@ -3628,6 +3633,10 @@ struct AuditQuery {
     profile: Option<String>,
     decision: Option<String>,
     media_type: Option<String>,
+    stage: Option<String>,
+    ts_from: Option<i64>,
+    has_evidence: Option<bool>,
+    q: Option<String>,
     limit: Option<usize>,
     offset: Option<usize>,
 }
@@ -3643,6 +3652,10 @@ async fn get_audit_logs(
         profile: q.profile.filter(|s| !s.is_empty() && s != "all"),
         decision: q.decision.filter(|s| !s.is_empty() && s != "all"),
         media_type: q.media_type.filter(|s| !s.is_empty() && s != "all"),
+        stage: q.stage.filter(|s| !s.is_empty() && s != "all"),
+        ts_from: q.ts_from.filter(|&t| t > 0),
+        has_evidence: q.has_evidence,
+        q: q.q.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
         limit,
         offset,
     };
@@ -4187,6 +4200,7 @@ async fn classify_audio(
                 model: Some(&ares.backend),
                 cloud_request_id: cloud_request_id.as_deref(),
                 summary_json: &json!({
+                    "job_id": job.id(),
                     "duration_secs": ares.duration_secs,
                     "language": ares.language,
                     "hits_count": text_res.hits.len(),
@@ -4198,6 +4212,7 @@ async fn classify_audio(
             .await
             .ok();
         if let Some(id) = aid {
+            job.set_audit_id(id);
             state.store.tag_audit_project(id, project_id, &auth.actor).await;
         }
         aid

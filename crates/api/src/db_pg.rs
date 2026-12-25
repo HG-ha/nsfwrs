@@ -1407,16 +1407,39 @@ pub(crate) async fn query_audit_scoped(
     allowed: Option<&[i64]>,
 ) -> Result<Vec<(AuditLogEntry, i64, String, Option<i64>)>, NsfwError> {
     let cl = project_clause("project_id", allowed);
+    let stage_pat = f.stage.as_deref().map(|s| format!("%{}%", s.to_lowercase()));
+    let has_ev = f.has_evidence.map(|b| if b { 1i32 } else { 0i32 });
+    let q_trimmed = f.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let (q_id, q_pat): (Option<i64>, Option<String>) = match q_trimmed {
+        Some(s) if s.starts_with('#') && s.len() > 1 && s[1..].chars().all(|c| c.is_ascii_digit()) => {
+            (s[1..].parse::<i64>().ok(), None)
+        }
+        Some(s) => (None, Some(format!("%{}%", s.to_lowercase()))),
+        None => (None, None),
+    };
     let rows = sqlx::query(&format!(
         "SELECT id, ts, media_type, sha256, dhash, profile, trust_level, decision, action, l1_decision, risk_score, stage, model, cloud_request_id, summary_json, project_id, actor, evidence_id \
          FROM audit_logs \
-         WHERE {} AND ($1::TEXT IS NULL OR profile = $1) AND ($2::TEXT IS NULL OR decision = $2) AND ($3::TEXT IS NULL OR media_type = $3) \
-         ORDER BY id DESC LIMIT $4 OFFSET $5",
+         WHERE {} \
+           AND ($1::TEXT IS NULL OR profile = $1) \
+           AND ($2::TEXT IS NULL OR decision = $2) \
+           AND ($3::TEXT IS NULL OR media_type = $3) \
+           AND ($4::TEXT IS NULL OR LOWER(stage) LIKE $4) \
+           AND ($5::BIGINT IS NULL OR ts >= $5) \
+           AND ($6::INT IS NULL OR ($6 = 1 AND evidence_id IS NOT NULL) OR ($6 = 0 AND evidence_id IS NULL)) \
+           AND ($7::BIGINT IS NULL OR id = $7) \
+           AND ($8::TEXT IS NULL OR LOWER(sha256) LIKE $8 OR LOWER(COALESCE(dhash,'')) LIKE $8 OR LOWER(COALESCE(actor,'')) LIKE $8 OR LOWER(COALESCE(model,'')) LIKE $8 OR LOWER(stage) LIKE $8 OR LOWER(COALESCE(cloud_request_id,'')) LIKE $8 OR LOWER(COALESCE(summary_json,'')) LIKE $8) \
+         ORDER BY id DESC LIMIT $9 OFFSET $10",
         cl
     ))
     .bind(f.profile.as_deref())
     .bind(f.decision.as_deref())
     .bind(f.media_type.as_deref())
+    .bind(stage_pat.as_deref())
+    .bind(f.ts_from)
+    .bind(has_ev)
+    .bind(q_id)
+    .bind(q_pat.as_deref())
     .bind(f.limit.clamp(1, 500) as i64)
     .bind(f.offset as i64)
     .fetch_all(pool)
@@ -1430,14 +1453,37 @@ pub(crate) async fn query_audit_scoped(
 
 pub(crate) async fn count_audit_scoped(pool: &PgPool, f: &AuditFilter, allowed: Option<&[i64]>) -> Result<u64, NsfwError> {
     let cl = project_clause("project_id", allowed);
+    let stage_pat = f.stage.as_deref().map(|s| format!("%{}%", s.to_lowercase()));
+    let has_ev = f.has_evidence.map(|b| if b { 1i32 } else { 0i32 });
+    let q_trimmed = f.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let (q_id, q_pat): (Option<i64>, Option<String>) = match q_trimmed {
+        Some(s) if s.starts_with('#') && s.len() > 1 && s[1..].chars().all(|c| c.is_ascii_digit()) => {
+            (s[1..].parse::<i64>().ok(), None)
+        }
+        Some(s) => (None, Some(format!("%{}%", s.to_lowercase()))),
+        None => (None, None),
+    };
     let c: i64 = sqlx::query_scalar(&format!(
         "SELECT COUNT(*) FROM audit_logs \
-         WHERE {} AND ($1::TEXT IS NULL OR profile = $1) AND ($2::TEXT IS NULL OR decision = $2) AND ($3::TEXT IS NULL OR media_type = $3)",
+         WHERE {} \
+           AND ($1::TEXT IS NULL OR profile = $1) \
+           AND ($2::TEXT IS NULL OR decision = $2) \
+           AND ($3::TEXT IS NULL OR media_type = $3) \
+           AND ($4::TEXT IS NULL OR LOWER(stage) LIKE $4) \
+           AND ($5::BIGINT IS NULL OR ts >= $5) \
+           AND ($6::INT IS NULL OR ($6 = 1 AND evidence_id IS NOT NULL) OR ($6 = 0 AND evidence_id IS NULL)) \
+           AND ($7::BIGINT IS NULL OR id = $7) \
+           AND ($8::TEXT IS NULL OR LOWER(sha256) LIKE $8 OR LOWER(COALESCE(dhash,'')) LIKE $8 OR LOWER(COALESCE(actor,'')) LIKE $8 OR LOWER(COALESCE(model,'')) LIKE $8 OR LOWER(stage) LIKE $8 OR LOWER(COALESCE(cloud_request_id,'')) LIKE $8 OR LOWER(COALESCE(summary_json,'')) LIKE $8)",
         cl
     ))
     .bind(f.profile.as_deref())
     .bind(f.decision.as_deref())
     .bind(f.media_type.as_deref())
+    .bind(stage_pat.as_deref())
+    .bind(f.ts_from)
+    .bind(has_ev)
+    .bind(q_id)
+    .bind(q_pat.as_deref())
     .fetch_one(pool)
     .await
     .map_err(db_err)?;

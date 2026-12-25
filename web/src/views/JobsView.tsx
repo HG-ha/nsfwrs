@@ -7,14 +7,28 @@ import { Pagination } from "../components/Pagination";
 
 const PAGE_SIZE = 25;
 
-export function JobsView() {
+interface JobsViewProps {
+  embedded?: boolean;
+  initialSearch?: string;
+  onJumpAudit?: (auditId: number) => void;
+}
+
+export function JobsView({ embedded = false, initialSearch = "", onJumpAudit }: JobsViewProps) {
   const { apiFetch, versionBump } = useApp();
   const [filter, setFilter] = useState("all");
   const [sourceFilter, setSourceFilter] = useState("all");
   const [mediaFilter, setMediaFilter] = useState("all");
   const [decisionFilter, setDecisionFilter] = useState("all");
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(initialSearch);
   const [offset, setOffset] = useState(0);
+
+  useEffect(() => {
+    if (initialSearch) {
+      setSearch(initialSearch);
+      setFilter("all");
+      setOffset(0);
+    }
+  }, [initialSearch]);
   const [autoPoll, setAutoPoll] = useState(true);
   const [data, setData] = useState<JobsResponse | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -67,8 +81,8 @@ export function JobsView() {
 
   const rows = data?.jobs || [];
 
-  return (
-    <div className="panel-view panel-view-table">
+  const body = (
+    <>
       <TopbarActions>
         <button type="button" className="btn" onClick={() => setAutoPoll((p) => !p)}>
           {autoPoll ? "暂停刷新" : "恢复刷新"}
@@ -79,9 +93,8 @@ export function JobsView() {
         </button>
       </TopbarActions>
 
-      <div className="panel-inner">
-        <div className="panel-intro">
-          <p>实时观测 UI 与外部 API 提交的并发推理任务、排队槽位与阶段耗时。</p>
+      <div className="panel-intro">
+        <p>实时观测并发槽位、排队等待与报错中断的任务（纯内存队列，最多保留最近 200 条；持久化历史请查看「审计记录」）。</p>
           <div className="toolbar-row" style={{ flexWrap: "wrap", gap: 8 }}>
             <span className="live-pill">
               <span
@@ -253,7 +266,18 @@ export function JobsView() {
                     return (
                       <tr key={j.id}>
                         <td className="mono tnum" style={{ fontSize: 11, color: "var(--text-3)", whiteSpace: "nowrap" }} title={j.id}>
-                          #{j.id.replace(/^job-\d+-/, "")}
+                          <div>#{j.id.replace(/^job-\d+-/, "")}</div>
+                          {j.audit_id != null && onJumpAudit && (
+                            <button
+                              type="button"
+                              className="btn ghost xs"
+                              style={{ padding: "0 3px", height: 16, fontSize: 10, color: "var(--accent-text)" }}
+                              onClick={() => onJumpAudit(j.audit_id!)}
+                              title={`跳到审计日志 #${j.audit_id}`}
+                            >
+                              审计#{j.audit_id}
+                            </button>
+                          )}
                         </td>
                         <td className="mono tnum" style={{ fontSize: 11, whiteSpace: "nowrap", color: "var(--text-2)" }} title={fmtTime(j.started_at)}>
                           {fmtTimeCompact(j.started_at)}
@@ -326,7 +350,13 @@ export function JobsView() {
             <Pagination total={data?.total ?? 0} limit={PAGE_SIZE} offset={offset} onChange={setOffset} />
           </div>
         </div>
-      </div>
+    </>
+  );
+
+  if (embedded) return body;
+  return (
+    <div className="panel-view panel-view-table">
+      <div className="panel-inner">{body}</div>
     </div>
   );
 }

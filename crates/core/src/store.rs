@@ -101,6 +101,10 @@ pub struct AuditFilter {
     pub profile: Option<String>,
     pub decision: Option<String>,
     pub media_type: Option<String>,
+    pub stage: Option<String>,
+    pub ts_from: Option<i64>,
+    pub has_evidence: Option<bool>,
+    pub q: Option<String>,
     pub limit: usize,
     pub offset: usize,
 }
@@ -635,6 +639,15 @@ impl ModerationStore {
         let conn = self.conn.lock().map_err(|_| NsfwError::DbError("store lock poisoned".into()))?;
         let limit = f.limit.clamp(1, 500) as i64;
         let offset = f.offset as i64;
+        let stage_pat = f.stage.as_deref().map(|s| format!("%{}%", s.to_lowercase()));
+        let q_trimmed = f.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let (q_id, q_pat): (Option<i64>, Option<String>) = match q_trimmed {
+            Some(s) if s.starts_with('#') && s.len() > 1 && s[1..].chars().all(|c| c.is_ascii_digit()) => {
+                (s[1..].parse::<i64>().ok(), None)
+            }
+            Some(s) => (None, Some(format!("%{}%", s.to_lowercase()))),
+            None => (None, None),
+        };
         let mut stmt = conn
             .prepare(
                 r#"
@@ -643,15 +656,29 @@ impl ModerationStore {
                 WHERE (?1 IS NULL OR profile = ?1)
                   AND (?2 IS NULL OR decision = ?2)
                   AND (?3 IS NULL OR media_type = ?3)
+                  AND (?4 IS NULL OR LOWER(stage) LIKE ?4)
+                  AND (?5 IS NULL OR ts >= ?5)
+                  AND (?6 IS NULL OR id = ?6)
+                  AND (?7 IS NULL OR LOWER(sha256) LIKE ?7 OR LOWER(COALESCE(dhash,'')) LIKE ?7 OR LOWER(COALESCE(model,'')) LIKE ?7 OR LOWER(stage) LIKE ?7 OR LOWER(COALESCE(cloud_request_id,'')) LIKE ?7 OR LOWER(COALESCE(summary_json,'')) LIKE ?7)
                 ORDER BY id DESC
-                LIMIT ?4 OFFSET ?5
+                LIMIT ?8 OFFSET ?9
                 "#,
             )
             .map_err(|e| NsfwError::DbError(e.to_string()))?;
 
         let rows = stmt
             .query_map(
-                params![f.profile.as_deref(), f.decision.as_deref(), f.media_type.as_deref(), limit, offset],
+                params![
+                    f.profile.as_deref(),
+                    f.decision.as_deref(),
+                    f.media_type.as_deref(),
+                    stage_pat.as_deref(),
+                    f.ts_from,
+                    q_id,
+                    q_pat.as_deref(),
+                    limit,
+                    offset
+                ],
                 |r| {
                     Ok(AuditLogEntry {
                         id: r.get(0)?,

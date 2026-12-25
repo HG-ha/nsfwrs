@@ -29,7 +29,25 @@ Models are **not** baked into binaries or Docker images. Prepare a local model d
     └── merges.txt
 ```
 
-### How Each Model Is Obtained
+### One-Click Download (Recommended)
+
+Use [scripts/download_models.sh](../../scripts/download_models.sh) to populate `./models/` (idempotent; skips existing files):
+
+```bash
+# Baseline vision model only (i3model.onnx, 86 MB)
+./scripts/download_models.sh --vision
+
+# Vision + PP-OCRv5 (21 MB) + Qwen3-ASR-0.6B (1.8 GB)
+./scripts/download_models.sh --all
+
+# Mirror acceleration example (mainland China)
+HF_ENDPOINT=https://hf-mirror.com NSFWRS_USE_CHINA_MIRROR=1 ./scripts/download_models.sh --all
+
+# Optional: export Marqo (22 MB) + Freepik (331 MB) modern vision models
+# ./scripts/download_models.sh --modern
+```
+
+### Manual Setup Per Model
 
 1. **Baseline vision models `i3` / `m2` / `d` (auto-download or manual)**
    - Outside offline mode, the CLI resolves and downloads in order:
@@ -62,7 +80,7 @@ Models are **not** baked into binaries or Docker images. Prepare a local model d
    - > Keep **FP32** on DGX Spark CUDA (`marqo` 22 MB, `freepik` 331 MB); `onnxconverter_common` FP16 caused `Cast` errors on `marqo` and CUDA overflow on `freepik`.
 
 3. **OCR model `ppocrv5/` (optional, ~21 MB)**
-   - Export or download Apache-2.0 `PaddlePaddle/PaddleOCR` `PP-OCRv5_mobile` ONNX detection/recognition models and dictionary into `./models/ppocrv5/` with `det.onnx`, `rec.onnx`, and `rec_dict.txt` (optionally `det.yml` / `rec.yml`), then set `NSFWRS_OCR_ENABLED=1` and `NSFWRS_OCR_DIR=/models/ppocrv5`.
+   - Run `./scripts/download_models.sh --ocr` to download `det.onnx`, `det.yml`, `rec.onnx`, and `rec.yml` from Apache-2.0 `PaddlePaddle/PP-OCRv5_mobile_{det,rec}_onnx` and automatically extract `rec_dict.txt` from `rec.yml`. Then set `NSFWRS_OCR_ENABLED=1` and `NSFWRS_OCR_DIR=/models/ppocrv5`.
 
 4. **Audio ASR model `qwen3-asr-0.6b/` (optional, ~1.8 GB)**
    - Download Apache-2.0 `Qwen/Qwen3-ASR-0.6B`:

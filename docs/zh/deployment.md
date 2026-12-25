@@ -29,7 +29,25 @@
     └── merges.txt
 ```
 
-### 各模型获取方式
+### 一键下载（推荐）
+
+使用内置脚本 [scripts/download_models.sh](../../scripts/download_models.sh) 直接拉取到 `./models/`（幂等跳过已存在文件）：
+
+```bash
+# 仅下载基础视觉模型（i3model.onnx，86 MB）
+./scripts/download_models.sh --vision
+
+# 下载视觉 + PP-OCRv5（21 MB）+ Qwen3-ASR-0.6B（1.8 GB）
+./scripts/download_models.sh --all
+
+# 国内镜像加速示例
+HF_ENDPOINT=https://hf-mirror.com NSFWRS_USE_CHINA_MIRROR=1 ./scripts/download_models.sh --all
+
+# 可选：离线导出 Marqo（22 MB）+ Freepik（331 MB）现代视觉模型
+# ./scripts/download_models.sh --modern
+```
+
+### 各模型手动获取方式
 
 1. **基础视觉模型 `i3` / `m2` / `d`（内置自动下载 + 可手动下载）**
    - 非离线模式下 CLI 首次运行会自动按以下顺序查找并下载：
@@ -62,7 +80,7 @@
    - > 在 DGX Spark CUDA 上请保持 **FP32**（`marqo` 22 MB、`freepik` 331 MB）；`onnxconverter_common` FP16 在 `marqo` 上会出现 `Cast` 错误，在 `freepik` 上会 CUDA 溢出。
 
 3. **OCR 模型 `ppocrv5/`（可选，约 21 MB）**
-   - 使用 Apache-2.0 的 `PaddlePaddle/PaddleOCR` `PP-OCRv5_mobile` 导出或下载对应 ONNX 检测/识别模型与字典，放入 `./models/ppocrv5/`，确保包含 `det.onnx`、`rec.onnx`、`rec_dict.txt`（可选保留 `det.yml`、`rec.yml`），再设置 `NSFWRS_OCR_ENABLED=1` 与 `NSFWRS_OCR_DIR=/models/ppocrv5`。
+   - 直接运行 `./scripts/download_models.sh --ocr` 即可从 `PaddlePaddle/PP-OCRv5_mobile_{det,rec}_onnx`（Apache-2.0）拉取 `det.onnx`、`det.yml`、`rec.onnx`、`rec.yml` 并自动从 `rec.yml` 提取生成 `rec_dict.txt`。也可手动下载后放入 `./models/ppocrv5/`，设置 `NSFWRS_OCR_ENABLED=1` 与 `NSFWRS_OCR_DIR=/models/ppocrv5`。
 
 4. **音频 ASR 模型 `qwen3-asr-0.6b/`（可选，约 1.8 GB）**
    - 使用 Apache-2.0 的 `Qwen/Qwen3-ASR-0.6B`：

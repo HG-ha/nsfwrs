@@ -56,6 +56,23 @@ jobs:
         with:
           key: win-${{ matrix.variant }}
 
+      - name: Download ONNX Runtime 1.31.0 (Windows static bundle)
+        shell: pwsh
+        run: |
+          $url = "https://cdn.pyke.io/0/pyke:ort-rs/ms@1.31.0/x86_64-pc-windows-msvc+directml.tar.lzma2"
+          $sha = "f99aaef23f12986abb05924c944d8433521263ad756b462df762a5a982c98405"
+          $ortDir = Join-Path $env:RUNNER_TEMP "ort"
+          New-Item -ItemType Directory -Force -Path $ortDir | Out-Null
+          $arc = Join-Path $env:RUNNER_TEMP "ort.tar.lzma2"
+          Invoke-WebRequest -Uri $url -OutFile $arc
+          $got = (Get-FileHash -Algorithm SHA256 $arc).Hash.ToLower()
+          if ($got -ne $sha) { throw "SHA-256 mismatch: expected $sha, got $got" }
+          python -c "import lzma, tarfile, os; arc=os.path.join(os.environ['RUNNER_TEMP'],'ort.tar.lzma2'); tar=os.path.join(os.environ['RUNNER_TEMP'],'ort.tar'); out=os.path.join(os.environ['RUNNER_TEMP'],'ort'); dec=lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=[{'id':lzma.FILTER_LZMA2,'dict_size':1<<26}]); f_in=open(arc,'rb'); f_out=open(tar,'wb'); [f_out.write(dec.decompress(c)) for c in iter(lambda:f_in.read(1<<20), b'')]; f_in.close(); f_out.close(); tarfile.open(tar).extractall(out)"
+          Get-ChildItem $ortDir
+          "ORT_LIB_LOCATION=$ortDir" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "ORT_SKIP_DOWNLOAD=1" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "ORT_PREFER_DYNAMIC_LINK=0" | Out-File -FilePath $env:GITHUB_ENV -Append
+
       - name: Install UPX
         continue-on-error: true
         run: choco install upx -y --no-progress
@@ -102,7 +119,7 @@ jobs:
       - name: Install system deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev upx-ucl
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev upx-ucl python3
 
       - name: Install Node.js
         uses: actions/setup-node@v4
@@ -124,6 +141,20 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: linux-cpu-static
+
+      - name: Download ONNX Runtime 1.31.0 (Linux x86_64 static bundle)
+        run: |
+          set -euo pipefail
+          ORT_DIR="${RUNNER_TEMP}/ort"
+          mkdir -p "${ORT_DIR}"
+          curl -fsSL "https://cdn.pyke.io/0/pyke:ort-rs/ms@1.31.0/x86_64-unknown-linux-gnu.tar.lzma2" -o /tmp/ort.tar.lzma2
+          echo "02aac0d3b4927026292088986d7a377c657c88761b1c068be217a67b35447678  /tmp/ort.tar.lzma2" | sha256sum -c -
+          python3 -c 'import lzma, tarfile, os; dec = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=[{"id": lzma.FILTER_LZMA2, "dict_size": 1 << 26}]); f_in = open("/tmp/ort.tar.lzma2", "rb"); f_out = open("/tmp/ort.tar", "wb"); [f_out.write(dec.decompress(chunk)) for chunk in iter(lambda: f_in.read(1 << 20), b"")]; f_in.close(); f_out.close(); tarfile.open("/tmp/ort.tar").extractall(os.environ["RUNNER_TEMP"] + "/ort")'
+          rm -f /tmp/ort.tar.lzma2 /tmp/ort.tar
+          ls -lh "${ORT_DIR}"
+          echo "ORT_LIB_LOCATION=${ORT_DIR}" >> "$GITHUB_ENV"
+          echo "ORT_SKIP_DOWNLOAD=1" >> "$GITHUB_ENV"
+          echo "ORT_PREFER_DYNAMIC_LINK=0" >> "$GITHUB_ENV"
 
       - name: Build (static ORT matching ort crate ABI)
         run: cargo build -p nsfwrs-cli --release --no-default-features --features cpu,cluster
@@ -182,12 +213,11 @@ jobs:
           ### Linux x86_64
           - [nsfwrs-${VERSION}-linux-x86_64](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/nsfwrs-${VERSION}-linux-x86_64)（CPU + Cluster，静态链接 ONNX Runtime）
 
-          模型不打进二进制或 Docker 镜像；首次运行可从 \`nsfwrs\` / \`nsfwpy\` 下载 \`d\` / \`m2\` / \`i3\`，或使用 \`scripts/export_models.py\` 离线导出 \`marqo\` / \`freepik\`。
+          模型不打进二进制或 Docker 镜像，可使用 \`./scripts/download_models.sh --all\` 一键准备模型，详见 \`docs/zh/deployment.md\` 或 \`docs/en/deployment.md\`。
 
           ## Docker 镜像（amd64 / arm64）
 
           - GHCR：\`ghcr.io/${REPO_LOWER}:${VERSION}\`（\`cpu\` / \`cpu-lite\` / \`cuda13\`）
-          - 详见 \`docs/zh/deployment.md\`（中文）或 \`docs/en/deployment.md\`（English）。
 
           ## 校验
 

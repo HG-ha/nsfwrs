@@ -34,11 +34,14 @@ use axum::Router;
 use cache::RedisCache;
 use cloud::{CloudCheckPayload, CloudModerationProvider, WebhookCloudProvider};
 use db::AppStore;
-use evidence::{encode_evidence_jpeg, evidence_ttl_secs, extract_video_frame_jpeg, make_object_key};
+use evidence::{
+    encode_evidence_jpeg, encode_evidence_jpeg_from_image, evidence_ttl_secs_ex,
+    extract_video_frame_jpeg, make_object_key,
+};
 use jobs::JobRegistry;
 use settings::{RuntimeConfig, SystemSettings};
 use nsfwrs::{
-    compute_dhash_from_bytes, compute_sha256_bytes, compute_sha256_file,
+    compute_dhash_64, compute_sha256_bytes, compute_sha256_file, dhash_to_hex,
     is_offline_mode, scan_image, valid_pack_name, AuditFilter, AuditMode, CascadeDetector, Device,
     ModelType, NewAuditLog, NewListEntry, NsfwDetector, OcrEngine, PolicyProfile,
     PolicyStore, ReviewPolicy, TextModerator, TrustLevel, VideoOptions,
@@ -563,7 +566,10 @@ pub async fn run_server_with_manifest(
     println!("Loading primary model ({}) ...", model_type);
     let _ = std::io::Write::flush(&mut std::io::stdout());
 
-    let ocr_device = device.clone();
+    let ocr_device = env_first(&["NSFWRS_OCR_DEVICE"])
+        .filter(|s| !s.trim().is_empty())
+        .map(|v| Device::from_str(v.trim()))
+        .unwrap_or_else(|| device.clone());
     let primary = Arc::new(
         NsfwDetector::new_with_manifest(model_path, model_type, device.clone(), manifest_path)
             .map_err(|e| format!("Failed to initialize detector: {}", e))?,
@@ -767,6 +773,33 @@ pub async fn run_server_with_manifest(
             None
         }
     };
+
+    // Warm up inference sessions so the first real request does not absorb cold CUDA/cuDNN init.
+    let skip_warmup = env_first(&["NSFWRS_DISABLE_WARMUP"])
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+    if !skip_warmup {
+        if let Some(ref c) = cascade {
+            match c.warmup() {
+                Ok((fast_ms, refine_ms)) => println!(
+                    "Warmup complete: primary={:.1}ms refine={:.1}ms",
+                    fast_ms, refine_ms
+                ),
+                Err(e) => println!("Warmup skipped (cascade): {}", e),
+            }
+        } else {
+            match primary.warmup() {
+                Ok(ms) => println!("Warmup complete: primary={:.1}ms", ms),
+                Err(e) => println!("Warmup skipped (primary): {}", e),
+            }
+        }
+        if let Some(ref o) = ocr {
+            match o.warmup() {
+                Ok(ms) => println!("Warmup complete: ocr={:.1}ms", ms),
+                Err(e) => println!("Warmup skipped (ocr): {}", e),
+            }
+        }
+    }
 
     let state = Arc::new(AppState {
         detector: video_detector,
@@ -1236,18 +1269,11 @@ async fn classify_v2(
         "l0-hash",
     );
 
-    // Step 1: Compute SHA-256 and perceptual dHash in blocking pool (zero-copy Arc<[u8]>).
+    // Step 1: Compute SHA-256 only (no image decode!) so exact list/cache hits return in ~1ms.
     let hash_data = Arc::clone(&data);
-    let (sha256, dhash_pair) = tokio::task::spawn_blocking(move || {
-        let sha = compute_sha256_bytes(&hash_data);
-        let dh = compute_dhash_from_bytes(&hash_data).ok();
-        (sha, dh)
-    })
-    .await
-    .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-
-    let dhash_u64 = dhash_pair.as_ref().map(|(u, _)| *u);
-    let dhash_hex = dhash_pair.as_ref().map(|(_, h)| h.as_str());
+    let sha256 = tokio::task::spawn_blocking(move || compute_sha256_bytes(&hash_data))
+        .await
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     // Capture Redis list generation BEFORE list lookup to prevent stale cache writes during concurrent list mutations.
     let captured_list_gen = match state.cache {
@@ -1255,17 +1281,10 @@ async fn classify_v2(
         None => None,
     };
 
-    // Step 2: L0 Black/White List (project-scoped SHA-256 exact + dHash approximate).
+    // Step 2a: L0 Exact SHA-256 Black/White List (zero image decode).
     if let Ok(Some(hit)) = state
         .store
-        .check_hash_lists(
-            &sha256,
-            dhash_u64,
-            "image",
-            &profile.name,
-            profile.thresholds.max_dhash_distance,
-            project_id,
-        )
+        .check_hash_lists(&sha256, None, "image", &profile.name, 0, project_id)
         .await
     {
         let is_block = hit.entry.kind == "block";
@@ -1289,7 +1308,7 @@ async fn classify_v2(
             .insert_audit(NewAuditLog {
                 media_type: "image",
                 sha256: &sha256,
-                dhash: dhash_hex,
+                dhash: None,
                 profile: &profile.name,
                 trust_level: trust.as_str(),
                 decision,
@@ -1321,7 +1340,7 @@ async fn classify_v2(
             "cache_hit": false,
             "list_match": hit,
             "sha256": sha256,
-            "dhash": dhash_hex,
+            "dhash": Value::Null,
             "profile": profile.name,
             "trust_level": trust.as_str(),
             "policy_mode": profile.policy_mode,
@@ -1366,12 +1385,15 @@ async fn classify_v2(
         if let Some((c_dec, c_act, c_risk, c_stage, c_payload)) = cached_opt {
             if let Ok(mut payload) = serde_json::from_str::<Value>(&c_payload) {
                 let elapsed_ms = ms_since(wall_start);
+                let cached_dhash = payload["dhash"].as_str().map(str::to_string);
+                let origin_elapsed_ms = payload["elapsed_ms"].as_f64();
+                let origin_evidence_id = payload["evidence_id"].as_i64();
                 let audit_id = state
                     .store
                     .insert_audit(NewAuditLog {
                         media_type: "image",
                         sha256: &sha256,
-                        dhash: dhash_hex,
+                        dhash: cached_dhash.as_deref(),
                         profile: &profile.name,
                         trust_level: trust.as_str(),
                         decision: &c_dec,
@@ -1385,13 +1407,25 @@ async fn classify_v2(
                     })
                     .await
                     .ok();
+                let mut linked_ev_url: Option<String> = None;
                 if let Some(aid) = audit_id {
                     state.store.tag_audit_project(aid, project_id, &auth.actor).await;
+                    if let Some(ev_id) = origin_evidence_id {
+                        if state.store.link_audit_evidence(aid, ev_id).await.is_ok() {
+                            linked_ev_url = Some(format!("/v2/evidence/{}", aid));
+                        }
+                    }
                 }
                 if let Some(obj) = payload.as_object_mut() {
                     obj.insert("cache_hit".into(), json!(true));
                     obj.insert("stage".into(), json!("l0-cache"));
                     obj.insert("origin_stage".into(), json!(c_stage));
+                    if let Some(oe) = origin_elapsed_ms {
+                        obj.insert("origin_elapsed_ms".into(), json!(oe));
+                    }
+                    if let Some(eu) = linked_ev_url {
+                        obj.insert("evidence_url".into(), json!(eu));
+                    }
                     obj.insert("elapsed_ms".into(), json!(elapsed_ms));
                     obj.insert("audit_id".into(), json!(audit_id));
                 }
@@ -1432,13 +1466,16 @@ async fn classify_v2(
                     let c_act = payload["action"].as_str().unwrap_or("pass").to_string();
                     let c_risk = payload["risk_score"].as_f64().unwrap_or(0.0);
                     let c_stage = payload["stage"].as_str().unwrap_or("l1-single").to_string();
+                    let cached_dhash = payload["dhash"].as_str().map(str::to_string);
+                    let origin_elapsed_ms = payload["elapsed_ms"].as_f64();
+                    let origin_evidence_id = payload["evidence_id"].as_i64();
                     let elapsed_ms = ms_since(wall_start);
                     let audit_id = state
                         .store
                         .insert_audit(NewAuditLog {
                             media_type: "image",
                             sha256: &sha256,
-                            dhash: dhash_hex,
+                            dhash: cached_dhash.as_deref(),
                             profile: &profile.name,
                             trust_level: trust.as_str(),
                             decision: &c_dec,
@@ -1452,13 +1489,25 @@ async fn classify_v2(
                         })
                         .await
                         .ok();
+                    let mut linked_ev_url: Option<String> = None;
                     if let Some(aid) = audit_id {
                         state.store.tag_audit_project(aid, project_id, &auth.actor).await;
+                        if let Some(ev_id) = origin_evidence_id {
+                            if state.store.link_audit_evidence(aid, ev_id).await.is_ok() {
+                                linked_ev_url = Some(format!("/v2/evidence/{}", aid));
+                            }
+                        }
                     }
                     if let Some(obj) = payload.as_object_mut() {
                         obj.insert("cache_hit".into(), json!(true));
                         obj.insert("stage".into(), json!("l0-inflight"));
                         obj.insert("origin_stage".into(), json!(c_stage));
+                        if let Some(oe) = origin_elapsed_ms {
+                            obj.insert("origin_elapsed_ms".into(), json!(oe));
+                        }
+                        if let Some(eu) = linked_ev_url {
+                            obj.insert("evidence_url".into(), json!(eu));
+                        }
                         obj.insert("elapsed_ms".into(), json!(elapsed_ms));
                         obj.insert("audit_id".into(), json!(audit_id));
                     }
@@ -1474,7 +1523,105 @@ async fn classify_v2(
         None
     };
 
-    // Step 4: L1 Inference (cascade respects profile.thresholds.fast_escalate).
+    // Step 4: Decode static image ONCE and share across dHash, L1 vision, and OCR/QR.
+    let is_gif = data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a");
+    let (decoded_img, dhash_pair): (Option<Arc<image::DynamicImage>>, Option<(u64, String)>) =
+        if !is_gif {
+            let dec_bytes = Arc::clone(&data);
+            tokio::task::spawn_blocking(move || match nsfwrs::decode_image_safe(&dec_bytes) {
+                Ok(img) => {
+                    let h = compute_dhash_64(&img);
+                    Ok((Some(Arc::new(img)), Some((h, dhash_to_hex(h)))))
+                }
+                Err(e) => Err(e),
+            })
+            .await
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+            .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?
+        } else {
+            (None, None)
+        };
+    let dhash_u64 = dhash_pair.as_ref().map(|(u, _)| *u);
+    let dhash_hex = dhash_pair.as_ref().map(|(_, h)| h.as_str());
+
+    // Step 2b: L0 approximate dHash list match (only reached on cache miss).
+    if dhash_u64.is_some() && profile.thresholds.max_dhash_distance > 0 {
+        if let Ok(Some(hit)) = state
+            .store
+            .check_hash_lists(
+                &sha256,
+                dhash_u64,
+                "image",
+                &profile.name,
+                profile.thresholds.max_dhash_distance,
+                project_id,
+            )
+            .await
+        {
+            drop(inflight_guard);
+            let is_block = hit.entry.kind == "block";
+            let decision = if is_block { "block" } else { "pass" };
+            let action = if is_block {
+                profile.actions.block.as_str()
+            } else {
+                profile.actions.pass.as_str()
+            };
+            let stage = if is_block { "l0-blacklist" } else { "l0-whitelist" };
+            let risk = if is_block { 1.0 } else { 0.0 };
+            let elapsed_ms = ms_since(wall_start);
+            let summary = json!({
+                "match_mode": hit.match_mode,
+                "distance": hit.distance,
+                "list_id": hit.entry.id,
+                "reason": hit.entry.reason,
+            });
+            let audit_id = state
+                .store
+                .insert_audit(NewAuditLog {
+                    media_type: "image",
+                    sha256: &sha256,
+                    dhash: dhash_hex,
+                    profile: &profile.name,
+                    trust_level: trust.as_str(),
+                    decision,
+                    action,
+                    l1_decision: Some(decision),
+                    risk_score: risk,
+                    stage,
+                    model: Some("l0-list"),
+                    cloud_request_id: None,
+                    summary_json: &summary.to_string(),
+                })
+                .await
+                .ok();
+            if let Some(aid) = audit_id {
+                state.store.tag_audit_project(aid, project_id, &auth.actor).await;
+            }
+            job.finish_ok(stage, decision, action, risk);
+
+            return Ok(Json(json!({
+                "labels": {},
+                "risk_score": risk,
+                "decision": decision,
+                "action": action,
+                "l1_decision": decision,
+                "stage": stage,
+                "tiles_checked": 0,
+                "model": "l0-list",
+                "elapsed_ms": elapsed_ms,
+                "cache_hit": false,
+                "list_match": hit,
+                "sha256": sha256,
+                "dhash": dhash_hex,
+                "profile": profile.name,
+                "trust_level": trust.as_str(),
+                "policy_mode": profile.policy_mode,
+                "audit_id": audit_id,
+            })));
+        }
+    }
+
+    // Step 4 & 4.5: Run L1 vision inference and OCR/QR scan IN PARALLEL reusing decoded_img.
     let rt_snap = state.runtime.read().unwrap_or_else(|e| e.into_inner()).clone();
     let data_for_l2 = if use_l2 && profile.l2_enabled && rt_snap.l2.is_some() {
         Some(Arc::clone(&data))
@@ -1486,11 +1633,7 @@ async fn classify_v2(
     } else {
         None
     };
-    let data_for_ocr = if img_do_ocr || img_do_qr {
-        Some(Arc::clone(&data))
-    } else {
-        None
-    };
+    let run_ocr_or_qr = img_do_ocr || img_do_qr;
 
     job.set_stage("queued", "waiting-slot");
     let _permit = state
@@ -1502,30 +1645,67 @@ async fn classify_v2(
             job.finish_err(&e.to_string());
             api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
         })?;
-    job.set_stage("running", "l1-inference");
+    job.set_stage(
+        "running",
+        if run_ocr_or_qr { "l1+ocr-parallel" } else { "l1-inference" },
+    );
+
     let detector = Arc::clone(&state.detector);
     let cascade = state.cascade.clone();
     let esc_override = Some(profile.thresholds.fast_escalate);
-    let (l1_result, stage, fast_result, refine_result) = tokio::task::spawn_blocking(move || {
-        match cascade {
-            Some(c) => c
-                .predict_bytes_detailed_with_thresholds(&data, tile, esc_override, None)
-                .map(|o| (o.result, o.stage, Some(o.fast_result), o.refine_result)),
-            None => detector
-                .predict_bytes_detailed(&data, tile)
-                .map(|r| (r, "l1-single".to_string(), None, None)),
+    let vis_img = decoded_img.clone();
+    let vis_bytes = Arc::clone(&data);
+    let vision_fut = tokio::task::spawn_blocking(move || match (cascade, vis_img) {
+        (Some(c), Some(img)) => c
+            .predict_image_data_with_thresholds(&img, tile, esc_override, None)
+            .map(|o| (o.result, o.stage, Some(o.fast_result), o.refine_result)),
+        (Some(c), None) => c
+            .predict_bytes_detailed_with_thresholds(&vis_bytes, tile, esc_override, None)
+            .map(|o| (o.result, o.stage, Some(o.fast_result), o.refine_result)),
+        (None, Some(img)) => detector
+            .predict_image_detailed(&img, tile)
+            .map(|r| (r, "l1-single".to_string(), None, None)),
+        (None, None) => detector
+            .predict_bytes_detailed(&vis_bytes, tile)
+            .map(|r| (r, "l1-single".to_string(), None, None)),
+    });
+
+    let ocr_fut = async {
+        if !run_ocr_or_qr {
+            return None;
         }
-    })
-    .await
-    .map_err(|e| {
-        job.finish_err(&e.to_string());
-        api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
-    })?
-    .map_err(|e| {
-        job.finish_err(&e.to_string());
-        api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
-    })?;
+        let ocr_opt = state.ocr.clone();
+        let do_ocr = img_do_ocr;
+        let do_qr = img_do_qr;
+        if let Some(img) = decoded_img.clone() {
+            tokio::task::spawn_blocking(move || scan_image(&img, ocr_opt.as_deref(), do_ocr, do_qr))
+                .await
+                .ok()
+        } else {
+            let gif_bytes = Arc::clone(&data);
+            tokio::task::spawn_blocking(move || {
+                nsfwrs::decode_image_safe(&gif_bytes)
+                    .map(|img| scan_image(&img, ocr_opt.as_deref(), do_ocr, do_qr))
+                    .ok()
+            })
+            .await
+            .ok()
+            .flatten()
+        }
+    };
+
+    let (vision_join, ocr_scan) = tokio::join!(vision_fut, ocr_fut);
     drop(_permit);
+
+    let (l1_result, stage, fast_result, refine_result) = vision_join
+        .map_err(|e| {
+            job.finish_err(&e.to_string());
+            api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+        })?
+        .map_err(|e| {
+            job.finish_err(&e.to_string());
+            api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+        })?;
 
     let l1_profile_decision = profile.effective_decision(l1_result.risk_score, trust);
     let mut working_decision = l1_profile_decision.to_string();
@@ -1534,79 +1714,66 @@ async fn classify_v2(
     let mut l2_review = None;
     let mut cloud_review = None;
 
-    // Step 4.5: Optional offline OCR (PP-OCRv5) + QR (rqrr) -> TextModerator fusion.
+    // Fuse optional offline OCR (PP-OCRv5) + QR (rqrr) scan results into text moderation.
     let mut ocr_json: Option<Value> = None;
     let mut ocr_reason: Option<String> = None;
-    if let Some(bytes) = data_for_ocr {
-        let ocr_opt = state.ocr.clone();
-        let do_ocr = img_do_ocr;
-        let do_qr = img_do_qr;
-        if do_ocr || do_qr {
-            job.set_stage("running", "ocr-qr-scan");
-            if let Ok(Ok(scan)) = tokio::task::spawn_blocking(move || {
-                nsfwrs::decode_image_safe(&bytes)
-                    .map(|img| scan_image(&img, ocr_opt.as_deref(), do_ocr, do_qr))
-            })
-            .await
-            {
-                let mut text_dec = "pass".to_string();
-                let mut text_risk = 0.0f64;
-                let mut hits = Vec::new();
-                let mut suppressed_hits = Vec::new();
-                if !scan.combined_text.is_empty() {
-                    let tres = state.text_mod.classify_with_allowlists(
-                        &scan.combined_text,
-                        &profile.wordlists,
-                        &profile.allowlists,
-                        profile.enable_regex_rules,
-                        profile.block_contact_info,
-                        0,
-                        0,
-                    );
-                    text_dec = tres.decision;
-                    text_risk = tres.risk_score;
-                    if text_dec != "pass" {
-                        let summary_hits = tres
-                            .hits
-                            .iter()
-                            .take(3)
-                            .map(|h| format!("{}:{}", h.rule, h.snippet))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        ocr_reason = Some(format!(
-                            "{}命中 {}",
-                            if !scan.qr_contents.is_empty() && scan.ocr_full_text.is_empty() {
-                                "二维码"
-                            } else {
-                                "OCR/二维码"
-                            },
-                            summary_hits
-                        ));
-                        working_decision = escalate_decision(&working_decision, &text_dec).to_string();
-                        combined_risk = combined_risk.max(text_risk);
-                        final_stage = if !scan.qr_contents.is_empty() && scan.ocr_full_text.is_empty() {
-                            format!("{}+qr", final_stage)
-                        } else {
-                            format!("{}+ocr", final_stage)
-                        };
-                    }
-                    hits = tres.hits;
-                    suppressed_hits = tres.suppressed_hits;
-                }
-                ocr_json = Some(json!({
-                    "ocr_enabled": scan.ocr_enabled,
-                    "qr_enabled": scan.qr_enabled,
-                    "ocr_texts": scan.ocr_texts,
-                    "ocr_full_text": scan.ocr_full_text,
-                    "qr_contents": scan.qr_contents,
-                    "text_decision": text_dec,
-                    "text_risk_score": text_risk,
-                    "hits": hits,
-                    "suppressed_hits": suppressed_hits,
-                    "scan_ms": scan.scan_ms,
-                }));
+    if let Some(scan) = ocr_scan {
+        let mut text_dec = "pass".to_string();
+        let mut text_risk = 0.0f64;
+        let mut hits = Vec::new();
+        let mut suppressed_hits = Vec::new();
+        if !scan.combined_text.is_empty() {
+            let tres = state.text_mod.classify_with_allowlists(
+                &scan.combined_text,
+                &profile.wordlists,
+                &profile.allowlists,
+                profile.enable_regex_rules,
+                profile.block_contact_info,
+                0,
+                0,
+            );
+            text_dec = tres.decision;
+            text_risk = tres.risk_score;
+            if text_dec != "pass" {
+                let summary_hits = tres
+                    .hits
+                    .iter()
+                    .take(3)
+                    .map(|h| format!("{}:{}", h.rule, h.snippet))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                ocr_reason = Some(format!(
+                    "{}命中 {}",
+                    if !scan.qr_contents.is_empty() && scan.ocr_full_text.is_empty() {
+                        "二维码"
+                    } else {
+                        "OCR/二维码"
+                    },
+                    summary_hits
+                ));
+                working_decision = escalate_decision(&working_decision, &text_dec).to_string();
+                combined_risk = combined_risk.max(text_risk);
+                final_stage = if !scan.qr_contents.is_empty() && scan.ocr_full_text.is_empty() {
+                    format!("{}+qr", final_stage)
+                } else {
+                    format!("{}+ocr", final_stage)
+                };
             }
+            hits = tres.hits;
+            suppressed_hits = tres.suppressed_hits;
         }
+        ocr_json = Some(json!({
+            "ocr_enabled": scan.ocr_enabled,
+            "qr_enabled": scan.qr_enabled,
+            "ocr_texts": scan.ocr_texts,
+            "ocr_full_text": scan.ocr_full_text,
+            "qr_contents": scan.qr_contents,
+            "text_decision": text_dec,
+            "text_risk_score": text_risk,
+            "hits": hits,
+            "suppressed_hits": suppressed_hits,
+            "scan_ms": scan.scan_ms,
+        }));
     }
 
     // Step 5: Optional L2 VLM with domain-specific rubric & allowlist counter-examples.
@@ -1702,18 +1869,39 @@ async fn classify_v2(
         state.store.tag_audit_project(aid, project_id, &auth.actor).await;
     }
 
-    // P1: Store compressed thumbnail ONLY for `review` / `block` (never `pass`).
+    // Store compressed thumbnail according to `evidence_scope` (`all` or `flagged`), reusing decoded_img.
+    let mut evidence_id_saved: Option<i64> = None;
     let mut evidence_url: Option<String> = None;
+    let should_store_ev = project_evidence_mode != "none"
+        && (rt_snap.settings.evidence_scope == "all"
+            || final_decision == "review"
+            || final_decision == "block");
     if let (Some(aid), Some(ev_bytes)) = (audit_id, data_for_evidence) {
-        if final_decision == "review" || final_decision == "block" {
+        if should_store_ev {
             let mode = project_evidence_mode.clone();
+            let ev_img = decoded_img.clone();
             let key = make_object_key(&project_slug, &sha256, aid);
-            if let Ok(Ok(jpeg)) = tokio::task::spawn_blocking(move || encode_evidence_jpeg(&ev_bytes, &mode)).await {
+            let encoded = tokio::task::spawn_blocking(move || match ev_img {
+                Some(img) => encode_evidence_jpeg_from_image(&img, &mode),
+                None => encode_evidence_jpeg(&ev_bytes, &mode),
+            })
+            .await;
+            if let Ok(Ok(jpeg)) = encoded {
                 let sz = jpeg.len() as u64;
                 if let Ok(backend) = rt_snap.evidence.put_bytes(&key, jpeg, "image/jpeg").await {
-                    let ttl = evidence_ttl_secs(final_decision, rt_snap.retention_days);
-                    let _ = state.store.insert_evidence(aid, project_id, &backend, &key, "image/jpeg", sz, &project_evidence_mode, ttl).await;
-                    evidence_url = Some(format!("/v2/evidence/{}", aid));
+                    let ttl = evidence_ttl_secs_ex(
+                        final_decision,
+                        rt_snap.retention_days,
+                        rt_snap.settings.evidence_pass_retention_days,
+                    );
+                    if let Ok(eid) = state
+                        .store
+                        .insert_evidence(aid, project_id, &backend, &key, "image/jpeg", sz, &project_evidence_mode, ttl)
+                        .await
+                    {
+                        evidence_id_saved = Some(eid);
+                        evidence_url = Some(format!("/v2/evidence/{}", aid));
+                    }
                 }
             }
         }
@@ -1784,6 +1972,7 @@ async fn classify_v2(
         "trust_level": trust.as_str(),
         "policy_mode": profile.policy_mode,
         "audit_id": audit_id,
+        "evidence_id": evidence_id_saved,
         "evidence_url": evidence_url,
         "review_id": enqueue.as_ref().map(|o| o.id),
         "review_deduped": enqueue.as_ref().map(|o| o.deduped).unwrap_or(false),
@@ -2749,18 +2938,26 @@ async fn classify_video(
         state.store.tag_audit_project(aid, project_id, &auth.actor).await;
     }
 
-    // P1: Extract single peak-risk frame thumbnail only for `review` / `block` (never saves raw video).
+    // Extract single peak-risk frame thumbnail according to `evidence_scope` (`all` or `flagged`).
     let mut evidence_url: Option<String> = None;
     if let Some(aid) = audit_id {
-        if project_evidence_mode != "none" && (final_decision == "review" || final_decision == "block") {
+        let rt_ev = state.runtime.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let should_store_ev = project_evidence_mode != "none"
+            && (rt_ev.settings.evidence_scope == "all"
+                || final_decision == "review"
+                || final_decision == "block");
+        if should_store_ev {
             let vpath = guard_arc.path.clone();
             let mode = project_evidence_mode.clone();
             let key = make_object_key(&project_slug, &sha256, aid);
             if let Ok(Ok(jpeg)) = tokio::task::spawn_blocking(move || extract_video_frame_jpeg(&vpath, peak_t, &mode)).await {
                 let sz = jpeg.len() as u64;
-                let rt_ev = state.runtime.read().unwrap_or_else(|e| e.into_inner()).clone();
                 if let Ok(backend) = rt_ev.evidence.put_bytes(&key, jpeg, "image/jpeg").await {
-                    let ttl = evidence_ttl_secs(final_decision, rt_ev.retention_days);
+                    let ttl = evidence_ttl_secs_ex(
+                        final_decision,
+                        rt_ev.retention_days,
+                        rt_ev.settings.evidence_pass_retention_days,
+                    );
                     let _ = state.store.insert_evidence(aid, project_id, &backend, &key, "image/jpeg", sz, &project_evidence_mode, ttl).await;
                     evidence_url = Some(format!("/v2/evidence/{}", aid));
                 }

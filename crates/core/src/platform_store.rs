@@ -626,10 +626,23 @@ impl ModerationStore {
         Ok(id)
     }
 
+    pub fn link_audit_evidence(&self, audit_id: i64, evidence_id: i64) -> Result<(), NsfwError> {
+        let conn = self.conn.lock().map_err(|_| NsfwError::DbError("store lock poisoned".into()))?;
+        conn.execute(
+            "UPDATE audit_logs SET evidence_id = ?1 WHERE id = ?2",
+            params![evidence_id, audit_id],
+        )
+        .map_err(|e| NsfwError::DbError(e.to_string()))?;
+        Ok(())
+    }
+
     pub fn get_evidence_by_audit(&self, audit_id: i64) -> Result<Option<EvidenceRecord>, NsfwError> {
         let conn = self.conn.lock().map_err(|_| NsfwError::DbError("store lock poisoned".into()))?;
         conn.query_row(
-            "SELECT id, audit_id, project_id, backend, object_key, content_type, size_bytes, mode, created_at, expires_at FROM evidence_records WHERE audit_id = ?1 ORDER BY id DESC LIMIT 1",
+            "SELECT e.id, e.audit_id, e.project_id, e.backend, e.object_key, e.content_type, e.size_bytes, e.mode, e.created_at, e.expires_at \
+             FROM evidence_records e \
+             WHERE e.audit_id = ?1 OR e.id = (SELECT a.evidence_id FROM audit_logs a WHERE a.id = ?1) \
+             ORDER BY e.id DESC LIMIT 1",
             params![audit_id],
             row_to_evidence,
         )

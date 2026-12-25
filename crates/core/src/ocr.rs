@@ -8,14 +8,15 @@ use image::DynamicImage;
 use ndarray::Array4;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
-use ort::value::Tensor;
+use ort::value::{Tensor, ValueType};
 use serde::{Deserialize, Serialize};
 
-use crate::detector::{ensure_ort, execution_providers};
+use crate::detector::{ensure_ort, execution_providers_ex};
 use crate::error::NsfwError;
 use crate::model_config::Device;
 
-const DET_MAX_SIDE: u32 = 960;
+const DET_DEFAULT_MAX_SIDE: u32 = 768;
+const DET_ALIGN: u32 = 64;
 const DET_THRESH: f32 = 0.30;
 const DET_BOX_THRESH: f32 = 0.55;
 const DET_UNCLIP_RATIO: f32 = 1.5;
@@ -25,6 +26,29 @@ const DET_MAX_BOXES: usize = 48;
 const REC_HEIGHT: u32 = 48;
 const REC_MAX_WIDTH: u32 = 1280;
 const REC_MIN_SCORE: f32 = 0.50;
+const REC_BATCH_SIZE: usize = 8;
+const REC_WIDTH_BUCKETS: [u32; 8] = [64, 128, 256, 384, 512, 768, 1024, 1280];
+
+fn det_max_side() -> u32 {
+    std::env::var("NSFWRS_OCR_DET_MAX_SIDE")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .map(|v| v.clamp(320, 1920))
+        .unwrap_or(DET_DEFAULT_MAX_SIDE)
+}
+
+fn align_up_det(v: f32) -> u32 {
+    let aligned = ((v / DET_ALIGN as f32).round() as u32).max(1) * DET_ALIGN;
+    aligned.max(DET_ALIGN)
+}
+
+fn bucket_rec_width(w: u32) -> u32 {
+    REC_WIDTH_BUCKETS
+        .iter()
+        .copied()
+        .find(|&b| b >= w)
+        .unwrap_or(REC_MAX_WIDTH)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OcrTextBox {
@@ -48,6 +72,8 @@ pub struct ImageScanResult {
 pub struct OcrEngine {
     det_session: Mutex<Session>,
     rec_session: Mutex<Session>,
+    rec_dynamic_batch: bool,
+    det_max_side: u32,
     dict: Vec<String>,
     model_dir: PathBuf,
     providers: Vec<String>,
@@ -89,7 +115,8 @@ impl OcrEngine {
             .unwrap_or(2);
         let intra = (cpu_count / 2).clamp(1, 8);
         let env = ensure_ort()?;
-        let (eps, providers) = execution_providers(device);
+        // Dynamic OCR shapes thrash `SameAsRequested` CUDA arenas; use `NextPowerOfTwo` for buffer reuse.
+        let (eps, providers) = execution_providers_ex(device, true);
 
         let build_session = |path: &Path| -> Result<Session, NsfwError> {
             let mut b = Session::builder(env).map_err(|e| NsfwError::OrtError(e.to_string()))?;
@@ -111,14 +138,48 @@ impl OcrEngine {
 
         let det_session = build_session(&det_path)?;
         let rec_session = build_session(&rec_path)?;
+        let rec_dynamic_batch = rec_session
+            .inputs()
+            .first()
+            .and_then(|inp| match inp.dtype() {
+                ValueType::Tensor { shape, .. } if shape.len() == 4 => Some(shape[0] <= 0),
+                _ => None,
+            })
+            .unwrap_or(false);
 
         Ok(Self {
             det_session: Mutex::new(det_session),
             rec_session: Mutex::new(rec_session),
+            rec_dynamic_batch,
+            det_max_side: det_max_side(),
             dict,
             model_dir: dir,
             providers,
         })
+    }
+
+    /// Run dummy det + rec passes so first real image avoids cold CUDA/cuDNN initialization spikes.
+    pub fn warmup(&self) -> Result<f64, NsfwError> {
+        let start = Instant::now();
+        let det_w = align_up_det(self.det_max_side as f32) as usize;
+        let det_h = align_up_det(self.det_max_side as f32 * 0.75) as usize;
+        {
+            let input = Array4::<f32>::zeros((1, 3, det_h, det_w));
+            let tensor = Tensor::from_array(input).map_err(|e| NsfwError::OrtError(e.to_string()))?;
+            let mut det = self.det_session.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = det
+                .run(ort::inputs![tensor])
+                .map_err(|e| NsfwError::OrtError(e.to_string()))?;
+        }
+        {
+            let input = Array4::<f32>::zeros((1, 3, REC_HEIGHT as usize, 256));
+            let tensor = Tensor::from_array(input).map_err(|e| NsfwError::OrtError(e.to_string()))?;
+            let mut rec = self.rec_session.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = rec
+                .run(ort::inputs![tensor])
+                .map_err(|e| NsfwError::OrtError(e.to_string()))?;
+        }
+        Ok((start.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0)
     }
 
     pub fn model_dir(&self) -> &Path {
@@ -146,43 +207,77 @@ impl OcrEngine {
             return Ok(Vec::new());
         }
 
-        let mut results = Vec::new();
-        let mut rec_session = self
-            .rec_session
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        for bbox in boxes {
+        let mut prepared: Vec<(usize, [u32; 4], u32, u32, image::RgbImage)> = Vec::new();
+        for (orig_idx, bbox) in boxes.into_iter().enumerate() {
             let [x1, y1, x2, y2] = bbox;
             let cw = x2.saturating_sub(x1);
             let ch = y2.saturating_sub(y1);
             if cw < DET_MIN_BOX_SIZE || ch < DET_MIN_BOX_SIZE {
                 continue;
             }
-            let crop = img.crop_imm(x1, y1, cw, ch);
-            let (text, score) = self.recognize_crop_locked(&mut rec_session, &crop)?;
-            let trimmed = text.trim().to_string();
-            if !trimmed.is_empty() && score >= REC_MIN_SCORE {
-                results.push(OcrTextBox {
-                    text: trimmed,
-                    score: (score * 1000.0).round() / 1000.0,
-                    bbox,
-                });
-            }
+            let target_w = ((cw as f32 * REC_HEIGHT as f32 / ch as f32).ceil() as u32)
+                .clamp(16, REC_MAX_WIDTH);
+            let bucket_w = bucket_rec_width(target_w);
+            let resized = img
+                .crop_imm(x1, y1, cw, ch)
+                .resize_exact(target_w, REC_HEIGHT, FilterType::Triangle)
+                .to_rgb8();
+            prepared.push((orig_idx, bbox, target_w, bucket_w, resized));
         }
-        Ok(results)
+        if prepared.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Group crops by fixed width bucket to minimize padding and reuse CUDA kernels.
+        prepared.sort_by_key(|item| (item.3, item.2, item.0));
+        let max_batch = if self.rec_dynamic_batch { REC_BATCH_SIZE } else { 1 };
+        let mut decoded: Vec<(usize, OcrTextBox)> = Vec::with_capacity(prepared.len());
+
+        let mut rec_session = self
+            .rec_session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut idx = 0usize;
+        while idx < prepared.len() {
+            let bucket_w = prepared[idx].3;
+            let mut end = idx + 1;
+            while end < prepared.len() && end - idx < max_batch && prepared[end].3 == bucket_w {
+                end += 1;
+            }
+            let chunk = &prepared[idx..end];
+            let outs = self.recognize_bucket_locked(&mut rec_session, bucket_w as usize, chunk)?;
+            for ((orig_idx, bbox, _, _, _), (text, score)) in chunk.iter().zip(outs) {
+                let trimmed = text.trim().to_string();
+                if !trimmed.is_empty() && score >= REC_MIN_SCORE {
+                    decoded.push((
+                        *orig_idx,
+                        OcrTextBox {
+                            text: trimmed,
+                            score: (score * 1000.0).round() / 1000.0,
+                            bbox: *bbox,
+                        },
+                    ));
+                }
+            }
+            idx = end;
+        }
+        drop(rec_session);
+
+        decoded.sort_by_key(|(orig_idx, _)| *orig_idx);
+        Ok(decoded.into_iter().map(|(_, b)| b).collect())
     }
 
     fn detect_boxes(&self, img: &DynamicImage) -> Result<Vec<[u32; 4]>, NsfwError> {
         let orig_w = img.width();
         let orig_h = img.height();
         let max_side = orig_w.max(orig_h);
-        let scale = if max_side > DET_MAX_SIDE {
-            DET_MAX_SIDE as f32 / max_side as f32
+        let scale = if max_side > self.det_max_side {
+            self.det_max_side as f32 / max_side as f32
         } else {
             1.0
         };
-        let rw = ((orig_w as f32 * scale / 32.0).round() as u32).max(1) * 32;
-        let rh = ((orig_h as f32 * scale / 32.0).round() as u32).max(1) * 32;
+        let rw = align_up_det(orig_w as f32 * scale);
+        let rh = align_up_det(orig_h as f32 * scale);
 
         let resized = img.resize_exact(rw, rh, FilterType::Triangle).to_rgb8();
         let (h, w) = (rh as usize, rw as usize);
@@ -227,42 +322,37 @@ impl OcrEngine {
         Ok(extract_db_boxes(&prob_map, out_w, out_h, orig_w, orig_h))
     }
 
-    fn recognize_crop_locked(
+    fn recognize_bucket_locked(
         &self,
         session: &mut Session,
-        crop: &DynamicImage,
-    ) -> Result<(String, f32), NsfwError> {
-        let cw = crop.width().max(1);
-        let ch = crop.height().max(1);
-        let target_w = ((cw as f32 * REC_HEIGHT as f32 / ch as f32).ceil() as u32)
-            .clamp(16, REC_MAX_WIDTH);
-        // Round up to multiple of 8 for clean SIMD/CUDA tensor dimensions.
-        let padded_w = ((target_w + 7) / 8 * 8).min(REC_MAX_WIDTH);
-
-        let resized = crop
-            .resize_exact(target_w, REC_HEIGHT, FilterType::Triangle)
-            .to_rgb8();
+        w: usize,
+        chunk: &[(usize, [u32; 4], u32, u32, image::RgbImage)],
+    ) -> Result<Vec<(String, f32)>, NsfwError> {
+        let batch_len = chunk.len();
         let h = REC_HEIGHT as usize;
-        let w = padded_w as usize;
-        let tw = (target_w as usize).min(w);
         let hw = h * w;
-        let mut input = Array4::<f32>::zeros((1, 3, h, w));
+        let chw = 3 * hw;
+        let mut input = Array4::<f32>::zeros((batch_len, 3, h, w));
         if let Some(out) = input.as_slice_mut() {
-            let (c0, rest) = out.split_at_mut(hw);
-            let (c1, c2) = rest.split_at_mut(hw);
-            let raw = resized.as_raw();
-            let src_w = target_w as usize;
             const INV_127_5: f32 = 1.0 / 127.5;
-            for y in 0..h {
-                let dst_row = y * w;
-                let src_row = y * src_w * 3;
-                for x in 0..tw {
-                    let o = src_row + x * 3;
-                    let d = dst_row + x;
-                    // BGR normalized to [-1, 1] per PaddleOCR RecResizeImg.
-                    c0[d] = raw[o + 2] as f32 * INV_127_5 - 1.0;
-                    c1[d] = raw[o + 1] as f32 * INV_127_5 - 1.0;
-                    c2[d] = raw[o] as f32 * INV_127_5 - 1.0;
+            for (bi, (_, _, target_w, _, resized)) in chunk.iter().enumerate() {
+                let tw = (*target_w as usize).min(w);
+                let src_w = *target_w as usize;
+                let base = &mut out[bi * chw..(bi + 1) * chw];
+                let (c0, rest) = base.split_at_mut(hw);
+                let (c1, c2) = rest.split_at_mut(hw);
+                let raw = resized.as_raw();
+                for y in 0..h {
+                    let dst_row = y * w;
+                    let src_row = y * src_w * 3;
+                    for x in 0..tw {
+                        let o = src_row + x * 3;
+                        let d = dst_row + x;
+                        // BGR normalized to [-1, 1] per PaddleOCR RecResizeImg.
+                        c0[d] = raw[o + 2] as f32 * INV_127_5 - 1.0;
+                        c1[d] = raw[o + 1] as f32 * INV_127_5 - 1.0;
+                        c2[d] = raw[o] as f32 * INV_127_5 - 1.0;
+                    }
                 }
             }
         }
@@ -275,14 +365,29 @@ impl OcrEngine {
             .try_extract_tensor::<f32>()
             .map_err(|e| NsfwError::OrtError(e.to_string()))?;
         if shape.len() != 3 || shape[1] <= 0 || shape[2] <= 0 {
-            return Ok((String::new(), 0.0));
+            return Ok(vec![(String::new(), 0.0); batch_len]);
         }
+        let out_batch = shape[0].max(1) as usize;
         let steps = shape[1] as usize;
         let classes = shape[2] as usize;
+        let stride = steps * classes;
         let flat = data.to_vec();
         drop(outputs);
 
-        Ok(ctc_greedy_decode(&flat, steps, classes, &self.dict))
+        let mut out = Vec::with_capacity(batch_len);
+        for bi in 0..batch_len.min(out_batch) {
+            let start = bi * stride;
+            let end = start + stride;
+            if end <= flat.len() {
+                out.push(ctc_greedy_decode(&flat[start..end], steps, classes, &self.dict));
+            } else {
+                out.push((String::new(), 0.0));
+            }
+        }
+        while out.len() < batch_len {
+            out.push((String::new(), 0.0));
+        }
+        Ok(out)
     }
 }
 
@@ -550,5 +655,15 @@ mod tests {
         assert_eq!(boxes.len(), 1);
         let [x1, y1, x2, y2] = boxes[0];
         assert!(x1 <= 120 && x2 >= 440 && y1 <= 100 && y2 >= 180, "{:?}", boxes[0]);
+    }
+
+    #[test]
+    fn bucket_rec_width_aligns_to_fixed_tiers() {
+        assert_eq!(bucket_rec_width(16), 64);
+        assert_eq!(bucket_rec_width(64), 64);
+        assert_eq!(bucket_rec_width(65), 128);
+        assert_eq!(bucket_rec_width(300), 384);
+        assert_eq!(bucket_rec_width(1280), 1280);
+        assert_eq!(bucket_rec_width(1500), 1280);
     }
 }

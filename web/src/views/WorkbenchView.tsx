@@ -52,7 +52,7 @@ function enqueueThumbTask(task: () => Promise<void>) {
 async function generateImageThumb(srcUrl: string): Promise<string | null> {
   return new Promise((resolve) => {
     const img = new Image();
-    img.decoding = "async";
+    img.decoding = "sync";
     const timer = window.setTimeout(() => resolve(null), 5000);
     img.onload = () => {
       window.clearTimeout(timer);
@@ -104,7 +104,7 @@ function ProbBars({ labels }: { labels?: Record<string, number> }) {
         const pct = (val * 100).toFixed(1);
         return (
           <div className="prob-item" key={k}>
-            <div className="prob-top">
+            <div className="prob-top" style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
               <span className="prob-name">{k}</span>
               <span className="prob-val">{pct}%</span>
             </div>
@@ -698,18 +698,21 @@ export function WorkbenchView() {
   const processQueue = useCallback(async () => {
     if (runningRef.current) return;
     runningRef.current = true;
-    batchDoneRef.current = 0;
-    batchTotalRef.current = pendingRef.current.length;
-    setProgressPct(batchTotalRef.current > 0 ? 5 : 0);
-    while (pendingRef.current.length > 0) {
-      const id = pendingRef.current.shift()!;
-      await runSingle(id);
-      batchDoneRef.current += 1;
-      const pct = Math.min(100, Math.round((batchDoneRef.current / Math.max(1, batchTotalRef.current)) * 100));
-      setProgressPct(pct);
+    try {
+      batchDoneRef.current = 0;
+      batchTotalRef.current = pendingRef.current.length;
+      setProgressPct(batchTotalRef.current > 0 ? 5 : 0);
+      while (pendingRef.current.length > 0) {
+        const id = pendingRef.current.shift()!;
+        await runSingle(id);
+        batchDoneRef.current += 1;
+        const pct = Math.min(100, Math.round((batchDoneRef.current / Math.max(1, batchTotalRef.current)) * 100));
+        setProgressPct(pct);
+      }
+    } finally {
+      runningRef.current = false;
+      window.setTimeout(() => setProgressPct(0), 400);
     }
-    runningRef.current = false;
-    window.setTimeout(() => setProgressPct(0), 400);
   }, [runSingle, setProgressPct]);
 
   const addFiles = useCallback(
@@ -739,8 +742,11 @@ export function WorkbenchView() {
         wallMs: 0,
         kfThumbs: {},
       }));
-      setItems((prev) => [...prev, ...created]);
-      setSelectedId((prev) => prev ?? created[0].id);
+      // Prepend newest uploads to the top, switch preview to the new file, and ensure it's visible.
+      itemsRef.current = [...created, ...itemsRef.current];
+      setItems((prev) => [...created, ...prev]);
+      setSelectedId(created[0].id);
+      setFilterMode("all");
       created.forEach((item) => {
         if (item.kind !== "img") return;
         enqueueThumbTask(async () => {
@@ -800,6 +806,7 @@ export function WorkbenchView() {
     const victim = itemsRef.current.find((x) => x.id === selectedId);
     if (victim) revokeItemUrls(victim);
     const nextList = itemsRef.current.filter((x) => x.id !== selectedId);
+    itemsRef.current = nextList;
     setItems(nextList);
     setSelectedId(nextList[0]?.id ?? null);
   }, [selectedId]);
@@ -811,6 +818,8 @@ export function WorkbenchView() {
     pendingRef.current = [];
     batchDoneRef.current = 0;
     batchTotalRef.current = 0;
+    runningRef.current = false;
+    itemsRef.current = [];
     setItems([]);
     setSelectedId(null);
   };
@@ -830,6 +839,7 @@ export function WorkbenchView() {
   const rerunAll = () => {
     if (!items.length) return;
     pendingRef.current = items.map((x) => x.id);
+    setItems((prev) => prev.map((x) => ({ ...x, status: "queued", err: null })));
     processQueue();
   };
 
@@ -1547,6 +1557,21 @@ function InspectorContent({
             <div className="step-left"><div className="step-title">L1 精判</div><div className="step-sub">{refine?.model || health?.cascade_refine || "refine"}</div></div>
             <div className="step-right">{refine ? `${((refine.risk_score ?? 0) * 100).toFixed(1)}% · ${refine.elapsed_ms ?? "-"}ms` : "已跳过"}</div>
           </div>
+          {d.ocr_result && (d.ocr_result.ocr_enabled || d.ocr_result.qr_enabled) && (
+            <div className={`step-item ${d.ocr_result.text_decision && d.ocr_result.text_decision !== "pass" ? d.ocr_result.text_decision : "hit"}`}>
+              <span className="step-node" />
+              <div className="step-left">
+                <div className="step-title">OCR / QR 并行扫描</div>
+                <div className="step-sub">
+                  {[
+                    d.ocr_result.ocr_enabled ? `文字 ${d.ocr_result.ocr_texts?.length ?? 0} 框` : null,
+                    d.ocr_result.qr_enabled ? `QR ${d.ocr_result.qr_contents?.length ?? 0}` : null,
+                  ].filter(Boolean).join(" · ")}
+                </div>
+              </div>
+              <div className="step-right">{d.ocr_result.scan_ms != null ? `${d.ocr_result.scan_ms}ms` : "-"}</div>
+            </div>
+          )}
           {(health?.l2_enabled || l2) && (
             <div className={`step-item ${l2 ? "l2" : "skip"}`}>
               <span className="step-node" />
@@ -1556,7 +1581,15 @@ function InspectorContent({
           )}
           <div className={`step-item ${decision}`}>
             <span className="step-node" />
-            <div className="step-left"><div className="step-title">最终动作</div><div className="step-sub">{d.action || decision} · {d.stage || "-"}</div></div>
+            <div className="step-left">
+              <div className="step-title">最终动作</div>
+              <div className="step-sub">
+                {d.action || decision} · {d.stage || "-"}
+                {d.cache_hit && (d as { origin_elapsed_ms?: number }).origin_elapsed_ms != null
+                  ? ` (首算 ${(d as { origin_elapsed_ms?: number }).origin_elapsed_ms}ms)`
+                  : ""}
+              </div>
+            </div>
             <div className="step-right">{d.elapsed_ms != null ? `${d.elapsed_ms}ms` : `${item.wallMs}ms`}</div>
           </div>
         </div>
@@ -1571,7 +1604,8 @@ function InspectorContent({
           <ProbBars labels={d.labels} />
           <div className="meta-chips">
             <span className="chip">切片 {d.tiles_checked ?? 0}</span>
-            <span className="chip">推理 {d.elapsed_ms ?? "-"}ms</span>
+            {d.ocr_result?.scan_ms != null && <span className="chip">OCR {d.ocr_result.scan_ms}ms</span>}
+            <span className="chip">{d.cache_hit ? "缓存" : "总耗时"} {d.elapsed_ms ?? "-"}ms</span>
             <span className="chip">往返 {item.wallMs}ms</span>
           </div>
         </div>

@@ -693,6 +693,16 @@ impl AppStore {
         }
     }
 
+    pub async fn link_audit_evidence(&self, audit_id: i64, evidence_id: i64) -> Result<(), NsfwError> {
+        match &self.inner {
+            StoreBackend::Sqlite(s) => run_sqlite(s, move |s| s.link_audit_evidence(audit_id, evidence_id)).await,
+            #[cfg(feature = "postgres")]
+            StoreBackend::Postgres(p) => db_pg::link_audit_evidence(p, audit_id, evidence_id).await,
+            #[cfg(feature = "mysql")]
+            StoreBackend::Mysql(p) => db_mysql::link_audit_evidence(p, audit_id, evidence_id).await,
+        }
+    }
+
     pub async fn get_evidence_by_audit(&self, audit_id: i64) -> Result<Option<EvidenceRecord>, NsfwError> {
         match &self.inner {
             StoreBackend::Sqlite(s) => run_sqlite(s, move |s| s.get_evidence_by_audit(audit_id)).await,

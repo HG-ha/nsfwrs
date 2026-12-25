@@ -403,6 +403,10 @@ fn build_session_response(token: String, secure: bool, mut body: Value) -> Respo
 #[derive(Deserialize)]
 pub(crate) struct JobsQuery {
     status: Option<String>,
+    source: Option<String>,
+    media_type: Option<String>,
+    decision: Option<String>,
+    q: Option<String>,
     project_id: Option<i64>,
     limit: Option<usize>,
     offset: Option<usize>,
@@ -422,8 +426,15 @@ pub(crate) async fn get_jobs(
     } else {
         auth.allowed_projects.clone()
     };
+    let filter = crate::jobs::JobFilter {
+        status: q.status.as_deref(),
+        source: q.source.as_deref(),
+        media_type: q.media_type.as_deref(),
+        decision: q.decision.as_deref(),
+        q: q.q.as_deref(),
+    };
     Json(state.jobs.snapshot(
-        q.status.as_deref(),
+        &filter,
         filter_projects.as_deref(),
         q.limit.unwrap_or(50),
         q.offset.unwrap_or(0),

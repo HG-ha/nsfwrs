@@ -51,6 +51,13 @@ export function fmtTime(ts?: number | null): string {
   return new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false });
 }
 
+export function fmtTimeCompact(ts?: number | null): string {
+  if (ts == null || !Number.isFinite(ts)) return "-";
+  const d = new Date(ts * 1000);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
 export function shortHash(h?: string | null): string {
   return h ? `${h.slice(0, 12)}…` : "-";
 }

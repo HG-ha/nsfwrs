@@ -607,7 +607,9 @@
     transition: filter 180ms var(--ease);
   }
   .media-frame.zoomed {
-    max-height: none; overflow: auto; align-items: flex-start; justify-content: flex-start;
+    max-width: 100%;
+    max-height: calc(100vh - var(--header-h) - 134px);
+    overflow: auto; align-items: flex-start; justify-content: flex-start;
   }
   .media-frame.zoomed img { max-width: none; max-height: none; cursor: zoom-out; }
   .media-frame.blur img, .media-frame.blur video { filter: blur(30px); }
@@ -1021,6 +1023,7 @@
     font-family: var(--mono); font-size: 12.5px; font-weight: 600; color: var(--text);
   }
   .wl-pack-meta {
+    display: inline-flex; flex-wrap: wrap; gap: 6px;
     font-family: var(--mono); font-size: 10.5px; color: var(--text-3);
     font-variant-numeric: tabular-nums;
   }
@@ -1976,6 +1979,8 @@
     .settings-grid-2 { grid-template-columns: 1fr; }
     .mm-toggle-grid { grid-template-columns: 1fr; }
     .audio-controls-grid { grid-template-columns: 1fr; }
-    .dock-label { display: none; }
+    .stage-dock-wrap { max-width: calc(100vw - 16px); }
+    .stage-dock { max-width: 100%; overflow-x: auto; }
+    .stage-dock .dock-btn { padding: 0 7px; font-size: 11.5px; }
     .dock { max-width: calc(100vw - 24px); overflow-x: auto; }
   }

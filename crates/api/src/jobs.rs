@@ -51,6 +51,15 @@ pub struct JobRegistry {
     max_concurrency: usize,
 }
 
+#[derive(Debug, Default)]
+pub struct JobFilter<'a> {
+    pub status: Option<&'a str>,
+    pub source: Option<&'a str>,
+    pub media_type: Option<&'a str>,
+    pub decision: Option<&'a str>,
+    pub q: Option<&'a str>,
+}
+
 impl JobRegistry {
     pub fn new(max_concurrency: usize) -> Arc<Self> {
         Arc::new(Self {
@@ -152,7 +161,7 @@ impl JobRegistry {
 
     pub fn snapshot(
         &self,
-        status_filter: Option<&str>,
+        filter: &JobFilter<'_>,
         allowed_projects: Option<&[i64]>,
         limit: usize,
         offset: usize,
@@ -189,12 +198,39 @@ impl JobRegistry {
             all.push(r.clone());
         }
 
-        if let Some(st) = status_filter.filter(|s| !s.is_empty() && *s != "all") {
+        if let Some(st) = filter.status.filter(|s| !s.is_empty() && *s != "all") {
             if st == "active" {
                 all.retain(|j| j.status == "queued" || j.status == "running");
             } else {
                 all.retain(|j| j.status == st);
             }
+        }
+        if let Some(src) = filter.source.filter(|s| !s.is_empty() && *s != "all") {
+            all.retain(|j| j.source.eq_ignore_ascii_case(src));
+        }
+        if let Some(mt) = filter.media_type.filter(|s| !s.is_empty() && *s != "all") {
+            all.retain(|j| j.media_type.eq_ignore_ascii_case(mt));
+        }
+        if let Some(dec) = filter.decision.filter(|s| !s.is_empty() && *s != "all") {
+            all.retain(|j| {
+                j.decision
+                    .as_deref()
+                    .is_some_and(|d| d.eq_ignore_ascii_case(dec))
+            });
+        }
+        if let Some(q_raw) = filter.q.map(str::trim).filter(|s| !s.is_empty()) {
+            let needle = q_raw.to_lowercase();
+            all.retain(|j| {
+                j.id.to_lowercase().contains(&needle)
+                    || j.label.to_lowercase().contains(&needle)
+                    || j.actor.to_lowercase().contains(&needle)
+                    || j.project_slug.to_lowercase().contains(&needle)
+                    || j.profile.to_lowercase().contains(&needle)
+                    || j.stage.to_lowercase().contains(&needle)
+                    || j.error
+                        .as_deref()
+                        .is_some_and(|e| e.to_lowercase().contains(&needle))
+            });
         }
         let total = all.len();
         let limit = limit.clamp(1, 300);

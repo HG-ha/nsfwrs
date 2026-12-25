@@ -23,6 +23,10 @@ pub const SETTINGS_KEY: &str = "system_settings_v1";
 pub struct SystemSettings {
     pub evidence_backend: String, // "local" | "s3"
     pub evidence_local_dir: String,
+    #[serde(default = "default_evidence_scope")]
+    pub evidence_scope: String, // "all" | "flagged"
+    #[serde(default = "default_evidence_pass_retention_days")]
+    pub evidence_pass_retention_days: u64,
     pub oss_endpoint: String,
     pub oss_bucket: String,
     pub oss_region: String,
@@ -67,6 +71,23 @@ pub struct SystemSettings {
 }
 
 fn default_true() -> bool { true }
+fn default_evidence_scope() -> String {
+    match env_first(&["NSFWRS_EVIDENCE_SCOPE"])
+        .unwrap_or_else(|| "all".into())
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "flagged" | "non_pass" | "risky" => "flagged".into(),
+        _ => "all".into(),
+    }
+}
+fn default_evidence_pass_retention_days() -> u64 {
+    env_first(&["NSFWRS_EVIDENCE_PASS_RETENTION_DAYS"])
+        .and_then(|v| v.parse().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(30)
+}
 fn default_ocr_dir() -> String {
     env_first(&["NSFWRS_OCR_DIR"]).unwrap_or_else(|| "/models/ppocrv5".into())
 }
@@ -102,6 +123,8 @@ impl SystemSettings {
         Self {
             evidence_backend,
             evidence_local_dir: local_dir,
+            evidence_scope: default_evidence_scope(),
+            evidence_pass_retention_days: default_evidence_pass_retention_days(),
             oss_endpoint,
             oss_bucket,
             oss_region: env_first(&["NSFWRS_OSS_REGION"]).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "us-east-1".into()),
@@ -146,6 +169,8 @@ impl SystemSettings {
         json!({
             "evidence_backend": self.evidence_backend,
             "evidence_local_dir": self.evidence_local_dir,
+            "evidence_scope": self.evidence_scope,
+            "evidence_pass_retention_days": self.evidence_pass_retention_days,
             "oss_endpoint": self.oss_endpoint,
             "oss_bucket": self.oss_bucket,
             "oss_region": self.oss_region,
@@ -308,6 +333,8 @@ pub(crate) async fn get_settings(
 pub(crate) struct SaveSettingsReq {
     evidence_backend: Option<String>,
     evidence_local_dir: Option<String>,
+    evidence_scope: Option<String>,
+    evidence_pass_retention_days: Option<u64>,
     oss_endpoint: Option<String>,
     oss_bucket: Option<String>,
     oss_region: Option<String>,
@@ -391,6 +418,14 @@ pub(crate) async fn save_settings(
     if !matches!(next_backend.as_str(), "local" | "s3") {
         return Err(api_err(StatusCode::BAD_REQUEST, "evidence_backend 只能是 local 或 s3"));
     }
+    let next_ev_scope = req.evidence_scope.unwrap_or(current.evidence_scope);
+    if !matches!(next_ev_scope.as_str(), "all" | "flagged") {
+        return Err(api_err(StatusCode::BAD_REQUEST, "evidence_scope 只能是 all 或 flagged"));
+    }
+    let next_pass_days = req
+        .evidence_pass_retention_days
+        .unwrap_or(current.evidence_pass_retention_days)
+        .clamp(1, 3650);
     let next_require_auth = req.require_auth.unwrap_or(current.require_auth);
     if next_require_auth && state.store.count_users().await.unwrap_or(0) == 0 && state.api_key.is_none() {
         return Err(api_err(
@@ -402,6 +437,8 @@ pub(crate) async fn save_settings(
     let next = SystemSettings {
         evidence_backend: next_backend,
         evidence_local_dir: req.evidence_local_dir.unwrap_or(current.evidence_local_dir),
+        evidence_scope: next_ev_scope,
+        evidence_pass_retention_days: next_pass_days,
         oss_endpoint: req.oss_endpoint.unwrap_or(current.oss_endpoint),
         oss_bucket: req.oss_bucket.unwrap_or(current.oss_bucket),
         oss_region: req.oss_region.unwrap_or(current.oss_region),

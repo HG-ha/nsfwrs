@@ -152,17 +152,16 @@ pub fn make_object_key(project_slug: &str, sha256: &str, audit_id: i64) -> Strin
     format!("d{}/{}/{}_{}.jpg", day, project_slug, short, audit_id)
 }
 
-pub fn encode_evidence_jpeg(raw_bytes: &[u8], mode: &str) -> Result<Vec<u8>, String> {
+pub fn encode_evidence_jpeg_from_image(img: &image::DynamicImage, mode: &str) -> Result<Vec<u8>, String> {
     let (max_edge, quality) = match mode {
         "compressed" => (1024u32, 82u8),
         "thumb_blur" => (320u32, 72u8),
         _ => return Err("evidence mode disabled".into()),
     };
-    let img = image::load_from_memory(raw_bytes).map_err(|e| e.to_string())?;
     let resized = if img.width().max(img.height()) > max_edge {
         img.resize(max_edge, max_edge, FilterType::Triangle)
     } else {
-        img
+        img.clone()
     };
     let rgb = resized.to_rgb8();
     let mut out = Vec::new();
@@ -175,6 +174,15 @@ pub fn encode_evidence_jpeg(raw_bytes: &[u8], mode: &str) -> Result<Vec<u8>, Str
     )
     .map_err(|e| e.to_string())?;
     Ok(out)
+}
+
+pub fn encode_evidence_jpeg(raw_bytes: &[u8], mode: &str) -> Result<Vec<u8>, String> {
+    match mode {
+        "compressed" | "thumb_blur" => {}
+        _ => return Err("evidence mode disabled".into()),
+    }
+    let img = image::load_from_memory(raw_bytes).map_err(|e| e.to_string())?;
+    encode_evidence_jpeg_from_image(&img, mode)
 }
 
 /// Extract a single compressed peak-risk frame from a video file using ffmpeg (never saves the raw video).
@@ -228,13 +236,18 @@ pub fn extract_video_frame_jpeg(video_path: &Path, time_secs: f64, mode: &str) -
     Ok(stdout)
 }
 
-pub fn evidence_ttl_secs(decision: &str, retention_days: u64) -> u64 {
-    let days = if decision == "review" {
-        retention_days.min(30)
-    } else {
-        retention_days
+pub fn evidence_ttl_secs_ex(decision: &str, retention_days: u64, pass_retention_days: u64) -> u64 {
+    let days = match decision {
+        "pass" => retention_days.min(pass_retention_days.max(1)),
+        "review" => retention_days.min(30),
+        _ => retention_days,
     };
     days.saturating_mul(86_400)
+}
+
+#[allow(dead_code)]
+pub fn evidence_ttl_secs(decision: &str, retention_days: u64) -> u64 {
+    evidence_ttl_secs_ex(decision, retention_days, 30)
 }
 
 fn join_s3_key(prefix: &str, key: &str) -> String {

@@ -1263,10 +1263,22 @@ pub(crate) async fn insert_evidence(
     Ok(id)
 }
 
+pub(crate) async fn link_audit_evidence(pool: &PgPool, audit_id: i64, evidence_id: i64) -> Result<(), NsfwError> {
+    sqlx::query("UPDATE audit_logs SET evidence_id = $1 WHERE id = $2")
+        .bind(evidence_id)
+        .bind(audit_id)
+        .execute(pool)
+        .await
+        .map_err(db_err)?;
+    Ok(())
+}
+
 pub(crate) async fn get_evidence_by_audit(pool: &PgPool, audit_id: i64) -> Result<Option<EvidenceRecord>, NsfwError> {
     let row = sqlx::query(
-        "SELECT id, audit_id, project_id, backend, object_key, content_type, size_bytes, mode, created_at, expires_at \
-         FROM evidence_records WHERE audit_id = $1 ORDER BY id DESC LIMIT 1",
+        "SELECT e.id, e.audit_id, e.project_id, e.backend, e.object_key, e.content_type, e.size_bytes, e.mode, e.created_at, e.expires_at \
+         FROM evidence_records e \
+         WHERE e.audit_id = $1 OR e.id = (SELECT a.evidence_id FROM audit_logs a WHERE a.id = $1) \
+         ORDER BY e.id DESC LIMIT 1",
     )
     .bind(audit_id)
     .fetch_optional(pool)

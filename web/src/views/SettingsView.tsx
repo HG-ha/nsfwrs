@@ -18,6 +18,8 @@ export function SettingsView() {
   // Editable fields
   const [backend, setBackend] = useState<"local" | "s3">("local");
   const [localDir, setLocalDir] = useState("");
+  const [evScope, setEvScope] = useState<"all" | "flagged">("all");
+  const [passRetDays, setPassRetDays] = useState("30");
   const [ossEndpoint, setOssEndpoint] = useState("");
   const [ossBucket, setOssBucket] = useState("");
   const [ossRegion, setOssRegion] = useState("us-east-1");
@@ -62,6 +64,8 @@ export function SettingsView() {
     setSys(system);
     setBackend(s.evidence_backend === "s3" ? "s3" : "local");
     setLocalDir(s.evidence_local_dir || "");
+    setEvScope(s.evidence_scope === "flagged" ? "flagged" : "all");
+    setPassRetDays(String(s.evidence_pass_retention_days ?? 30));
     setOssEndpoint(s.oss_endpoint || "");
     setOssBucket(s.oss_bucket || "");
     setOssRegion(s.oss_region || "us-east-1");
@@ -128,6 +132,8 @@ export function SettingsView() {
         body: JSON.stringify({
           evidence_backend: backend,
           evidence_local_dir: localDir,
+          evidence_scope: evScope,
+          evidence_pass_retention_days: Math.max(1, Math.min(3650, Number(passRetDays) || 30)),
           oss_endpoint: ossEndpoint,
           oss_bucket: ossBucket,
           oss_region: ossRegion,
@@ -182,6 +188,8 @@ export function SettingsView() {
         body: JSON.stringify({
           evidence_backend: backend,
           evidence_local_dir: localDir,
+          evidence_scope: evScope,
+          evidence_pass_retention_days: Math.max(1, Math.min(3650, Number(passRetDays) || 30)),
           oss_endpoint: ossEndpoint,
           oss_bucket: ossBucket,
           oss_region: ossRegion,
@@ -321,7 +329,7 @@ export function SettingsView() {
               <div className="card-head">
                 <div>
                   <div className="card-title">1. 证据存储后端（本地磁盘 / RustFS · MinIO · S3）</div>
-                  <div className="card-sub">仅留存 review / block 级别压缩缩略图，绝不保存原始图片或视频文件</div>
+                  <div className="card-sub">仅保存压缩缩略图或视频峰值帧，绝不留存原始图片或视频文件</div>
                 </div>
                 <div className="seg-control" style={{ gridTemplateColumns: "repeat(2,auto)", width: "auto" }}>
                   <button type="button" className={`seg-btn ${backend === "local" ? "active" : ""}`} style={{ padding: "0 12px" }} onClick={() => setBackend("local")}>
@@ -373,6 +381,27 @@ export function SettingsView() {
                   </div>
                 </div>
               )}
+              <div className="settings-grid-2" style={{ marginTop: 12 }}>
+                <div className="field">
+                  <label>缩略图留底范围</label>
+                  <select value={evScope} onChange={(e) => setEvScope(e.target.value === "flagged" ? "flagged" : "all")}>
+                    <option value="all">全量留底（含 pass / review / block，便于复盘漏放）</option>
+                    <option value="flagged">仅留存异常（review / block，节省存储）</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label>放行（pass）缩略图保留天数</label>
+                  <input
+                    className="tnum"
+                    type="number"
+                    min="1"
+                    max="3650"
+                    disabled={evScope !== "all"}
+                    value={passRetDays}
+                    onChange={(e) => setPassRetDays(e.target.value)}
+                  />
+                </div>
+              </div>
               <div className="probe-row">
                 <button type="button" className="btn sm" onClick={testStorage}>测试读写连接</button>
                 <span className={`probe-res ${probeStorage.cls}`}>{probeStorage.text}</span>

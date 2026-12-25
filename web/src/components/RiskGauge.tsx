@@ -27,7 +27,7 @@ export function RiskGauge({ risk, decision }: { risk: number; decision: string }
           strokeDasharray={`${dash.toFixed(1)} ${circ.toFixed(1)}`}
         />
       </svg>
-      <div className="gauge-center">
+      <div className="gauge-center" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 2 }}>
         <span className="gauge-val" style={{ color: stroke }}>
           {pct.toFixed(1)}%
         </span>

@@ -209,8 +209,15 @@ fn trt_workspace() -> usize {
     feature = "coreml",
     feature = "openvino"
 )))]
-pub(crate) fn execution_providers(_device: &Device) -> (Vec<ExecutionProviderDispatch>, Vec<String>) {
+pub(crate) fn execution_providers_ex(
+    _device: &Device,
+    _next_pow2_arena: bool,
+) -> (Vec<ExecutionProviderDispatch>, Vec<String>) {
     (Vec::new(), vec!["CPUExecutionProvider".into()])
+}
+
+pub(crate) fn execution_providers(device: &Device) -> (Vec<ExecutionProviderDispatch>, Vec<String>) {
+    execution_providers_ex(device, false)
 }
 
 #[cfg(any(
@@ -220,21 +227,24 @@ pub(crate) fn execution_providers(_device: &Device) -> (Vec<ExecutionProviderDis
     feature = "coreml",
     feature = "openvino"
 ))]
-pub(crate) fn execution_providers(device: &Device) -> (Vec<ExecutionProviderDispatch>, Vec<String>) {
+pub(crate) fn execution_providers_ex(
+    device: &Device,
+    next_pow2_arena: bool,
+) -> (Vec<ExecutionProviderDispatch>, Vec<String>) {
     let mut names = Vec::new();
     let mut eps = Vec::new();
 
     match device {
         Device::Cpu => {}
         Device::Auto => {
-            if let Some((ep, name)) = first_available_ep() {
+            if let Some((ep, name)) = first_available_ep_ex(next_pow2_arena) {
                 names.push(name.into());
                 eps.push(ep);
             }
         }
         Device::Cuda => {
             #[cfg(feature = "cuda")]
-            if let Some(ep) = available_cuda() {
+            if let Some(ep) = available_cuda_ex(next_pow2_arena) {
                 names.push("CUDAExecutionProvider".into());
                 eps.push(ep);
             }
@@ -249,7 +259,7 @@ pub(crate) fn execution_providers(device: &Device) -> (Vec<ExecutionProviderDisp
                 }
             }
             #[cfg(feature = "cuda")]
-            if let Some(ep) = available_cuda() {
+            if let Some(ep) = available_cuda_ex(next_pow2_arena) {
                 names.push("CUDAExecutionProvider".into());
                 eps.push(ep);
             }
@@ -297,13 +307,15 @@ pub(crate) fn execution_providers(device: &Device) -> (Vec<ExecutionProviderDisp
     feature = "coreml",
     feature = "openvino"
 ))]
-fn first_available_ep() -> Option<(ExecutionProviderDispatch, &'static str)> {
+fn first_available_ep_ex(next_pow2_arena: bool) -> Option<(ExecutionProviderDispatch, &'static str)> {
     // Prefer CUDA over TensorRT in `auto` mode because TensorRT requires separate libnvinfer libs
     // and silently falls back to CPU if engine compilation fails. Use `--device tensorrt` explicitly.
     #[cfg(feature = "cuda")]
-    if let Some(ep) = available_cuda() {
+    if let Some(ep) = available_cuda_ex(next_pow2_arena) {
         return Some((ep, "CUDAExecutionProvider"));
     }
+    #[cfg(not(feature = "cuda"))]
+    let _ = next_pow2_arena;
     #[cfg(feature = "tensorrt")]
     {
         if ort::ep::TensorRT::is_available().unwrap_or(false) {
@@ -336,13 +348,18 @@ fn first_available_ep() -> Option<(ExecutionProviderDispatch, &'static str)> {
 }
 
 #[cfg(feature = "cuda")]
-fn available_cuda() -> Option<ExecutionProviderDispatch> {
+fn available_cuda_ex(next_pow2_arena: bool) -> Option<ExecutionProviderDispatch> {
     if !ort::ep::CUDA::is_available().ok()? {
         return None;
     }
+    let strategy = if next_pow2_arena {
+        ort::ep::ArenaExtendStrategy::NextPowerOfTwo
+    } else {
+        ort::ep::ArenaExtendStrategy::SameAsRequested
+    };
     let cuda = ort::ep::CUDA::default()
         .with_memory_limit(gpu_mem_limit())
-        .with_arena_extend_strategy(ort::ep::ArenaExtendStrategy::SameAsRequested)
+        .with_arena_extend_strategy(strategy)
         .with_cuda_graph(false)
         .with_conv_algorithm_search(ort::ep::cuda::ConvAlgorithmSearch::Heuristic);
     Some(cuda.build())
@@ -737,6 +754,24 @@ impl NsfwDetector {
 
         info!("Execution providers: {:?}", providers);
         Ok((session, providers))
+    }
+
+    /// Run a single dummy forward pass to trigger CUDA/cuDNN kernel setup before real traffic.
+    pub fn warmup(&self) -> Result<f64, NsfwError> {
+        let start = Instant::now();
+        let dim = self.spec.input_size.max(1) as usize;
+        let dummy = vec![128u8; dim * dim * 3];
+        let input = pack_batch_from_resized(&[dummy.as_slice()], &self.spec);
+        let tensor = Tensor::from_array(input).map_err(|e| NsfwError::OrtError(e.to_string()))?;
+        let mut session = self
+            .session
+            .lock()
+            .map_err(|e| NsfwError::Other(e.to_string()))?;
+        let outputs = session
+            .run(ort::inputs![tensor])
+            .map_err(|e| NsfwError::OrtError(e.to_string()))?;
+        drop(outputs);
+        Ok((start.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0)
     }
 
     /// Run a batch of already-resized `(dim x dim x 3)` RGB8 frames.

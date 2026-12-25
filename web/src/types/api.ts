@@ -483,6 +483,8 @@ export interface DashboardResponse {
 export interface SystemSettings {
   evidence_backend: "local" | "s3" | string;
   evidence_local_dir: string;
+  evidence_scope?: "all" | "flagged" | string;
+  evidence_pass_retention_days?: number;
   oss_endpoint: string;
   oss_bucket: string;
   oss_region: string;

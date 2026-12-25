@@ -53,6 +53,13 @@ impl CascadeDetector {
         self.escalate_threshold
     }
 
+    /// Warm up both fast and refine sessions so first real requests avoid cold CUDA init spikes.
+    pub fn warmup(&self) -> Result<(f64, f64), NsfwError> {
+        let fast_ms = self.fast.warmup()?;
+        let refine_ms = self.refine.warmup()?;
+        Ok((fast_ms, refine_ms))
+    }
+
     pub fn predict_bytes_detailed(
         &self,
         data: &[u8],

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TopbarActions, useApp } from "../context/AppContext";
 import type { AuditLogEntry, EvidenceAccessLog, StoreStats } from "../types/api";
-import { fmtNum, fmtTime, shortHash } from "../lib/format";
+import { fmtNum, fmtTime, fmtTimeCompact, shortHash } from "../lib/format";
 import { IconActivity, IconRefresh, IconTrash } from "../components/Icons";
 import { Pagination } from "../components/Pagination";
 
@@ -258,8 +258,7 @@ export function AuditLogsView() {
                   <th>ID</th>
                   <th>时间</th>
                   <th>媒体</th>
-                  <th>策略</th>
-                  <th>信任</th>
+                  <th>策略 / 信任</th>
                   <th>判定 / 动作</th>
                   <th>风险分</th>
                   <th>证据</th>
@@ -272,15 +271,15 @@ export function AuditLogsView() {
               <tbody>
                 {loading && rows.length === 0 ? (
                   <tr>
-                    <td colSpan={12}><div className="table-empty"><span className="spinner" /><div>加载中…</div></div></td>
+                    <td colSpan={11}><div className="table-empty"><span className="spinner" /><div>加载中…</div></div></td>
                   </tr>
                 ) : err ? (
                   <tr>
-                    <td colSpan={12}><div className="err-box">{err}</div></td>
+                    <td colSpan={11}><div className="err-box">{err}</div></td>
                   </tr>
                 ) : rows.length === 0 ? (
                   <tr>
-                    <td colSpan={12}>
+                    <td colSpan={11}>
                       <div className="table-empty">
                         <IconActivity size={24} />
                         <div>当前筛选下暂无审计日志</div>
@@ -291,12 +290,14 @@ export function AuditLogsView() {
                   rows.map((x) => (
                     <tr key={x.id}>
                       <td className="mono tnum" style={{ color: "var(--text-3)" }}>#{x.id}</td>
-                      <td className="mono tnum" style={{ fontSize: 11, whiteSpace: "nowrap", color: "var(--text-2)" }}>
-                        {fmtTime(x.ts)}
+                      <td className="mono tnum" style={{ fontSize: 11, whiteSpace: "nowrap", color: "var(--text-2)" }} title={fmtTime(x.ts)}>
+                        {fmtTimeCompact(x.ts)}
                       </td>
-                      <td><span className="badge muted">{x.media_type}</span></td>
-                      <td className="mono" style={{ fontSize: 11, color: "var(--text-2)" }}>{x.profile}</td>
-                      <td className="mono" style={{ fontSize: 11, color: "var(--text-2)" }}>{x.trust_level}</td>
+                      <td style={{ whiteSpace: "nowrap" }}><span className="badge muted">{x.media_type}</span></td>
+                      <td className="mono" style={{ fontSize: 11, color: "var(--text-2)", whiteSpace: "nowrap" }}>
+                        <div>{x.profile}</div>
+                        <div style={{ fontSize: 10, color: "var(--text-3)" }}>{x.trust_level}</div>
+                      </td>
                       <td><span className={`badge ${x.decision}`}>{x.decision} / {x.action}</span></td>
                       <td className="tnum" style={{ fontWeight: 600 }}>{((x.risk_score ?? 0) * 100).toFixed(1)}%</td>
                       <td>

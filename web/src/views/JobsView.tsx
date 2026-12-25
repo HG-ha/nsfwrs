@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TopbarActions, useApp } from "../context/AppContext";
 import type { JobsResponse } from "../types/api";
-import { fmtNum } from "../lib/format";
+import { fmtNum, fmtTime, fmtTimeCompact } from "../lib/format";
 import { IconMonitor, IconRefresh } from "../components/Icons";
 import { Pagination } from "../components/Pagination";
 
@@ -10,6 +10,10 @@ const PAGE_SIZE = 25;
 export function JobsView() {
   const { apiFetch, versionBump } = useApp();
   const [filter, setFilter] = useState("all");
+  const [sourceFilter, setSourceFilter] = useState("all");
+  const [mediaFilter, setMediaFilter] = useState("all");
+  const [decisionFilter, setDecisionFilter] = useState("all");
+  const [search, setSearch] = useState("");
   const [offset, setOffset] = useState(0);
   const [autoPoll, setAutoPoll] = useState(true);
   const [data, setData] = useState<JobsResponse | null>(null);
@@ -27,10 +31,16 @@ export function JobsView() {
     inFlightRef.current = true;
     if (!fromPoll) setErr(null);
     try {
-      const r = await apiFetch(
-        `/v2/jobs?status=${encodeURIComponent(filter)}&limit=${PAGE_SIZE}&offset=${offset}`,
-        { signal: ctrl.signal }
-      );
+      const qs = new URLSearchParams({
+        status: filter,
+        limit: String(PAGE_SIZE),
+        offset: String(offset),
+      });
+      if (sourceFilter !== "all") qs.set("source", sourceFilter);
+      if (mediaFilter !== "all") qs.set("media_type", mediaFilter);
+      if (decisionFilter !== "all") qs.set("decision", decisionFilter);
+      if (search.trim()) qs.set("q", search.trim());
+      const r = await apiFetch(`/v2/jobs?${qs.toString()}`, { signal: ctrl.signal });
       const d = (await r.json().catch(() => ({}))) as JobsResponse & { detail?: string };
       if (!r.ok) throw new Error(d.detail || `HTTP ${r.status}`);
       if (reqId === reqIdRef.current) setData(d);
@@ -40,7 +50,7 @@ export function JobsView() {
     } finally {
       if (reqId === reqIdRef.current) inFlightRef.current = false;
     }
-  }, [apiFetch, filter, offset]);
+  }, [apiFetch, filter, sourceFilter, mediaFilter, decisionFilter, search, offset]);
 
   useEffect(() => {
     load(false);
@@ -72,7 +82,7 @@ export function JobsView() {
       <div className="panel-inner">
         <div className="panel-intro">
           <p>实时观测 UI 与外部 API 提交的并发推理任务、排队槽位与阶段耗时。</p>
-          <div className="toolbar-row">
+          <div className="toolbar-row" style={{ flexWrap: "wrap", gap: 8 }}>
             <span className="live-pill">
               <span
                 className={`pulse-dot ${autoPoll ? "ok" : ""}`}
@@ -80,6 +90,56 @@ export function JobsView() {
               />
               {autoPoll ? "每 2.5s 自动刷新" : "已暂停自动刷新"}
             </span>
+            <input
+              type="search"
+              className="inp"
+              style={{ width: 200, height: 30, fontSize: 12 }}
+              placeholder="搜索文件名 / ID / 操作者 / 阶段…"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setOffset(0);
+              }}
+            />
+            <select
+              className="sel"
+              value={sourceFilter}
+              onChange={(e) => {
+                setSourceFilter(e.target.value);
+                setOffset(0);
+              }}
+            >
+              <option value="all">全部来源</option>
+              <option value="ui">ui</option>
+              <option value="api">api</option>
+            </select>
+            <select
+              className="sel"
+              value={mediaFilter}
+              onChange={(e) => {
+                setMediaFilter(e.target.value);
+                setOffset(0);
+              }}
+            >
+              <option value="all">全部类型</option>
+              <option value="image">image</option>
+              <option value="video">video</option>
+              <option value="audio">audio</option>
+              <option value="text">text</option>
+            </select>
+            <select
+              className="sel"
+              value={decisionFilter}
+              onChange={(e) => {
+                setDecisionFilter(e.target.value);
+                setOffset(0);
+              }}
+            >
+              <option value="all">全部结果</option>
+              <option value="pass">pass</option>
+              <option value="review">review</option>
+              <option value="block">block</option>
+            </select>
             <div className="seg-control" style={{ gridTemplateColumns: "repeat(6,auto)", width: "auto" }}>
               {[
                 ["all", "全部"],
@@ -139,10 +199,10 @@ export function JobsView() {
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Job ID</th>
+                  <th>ID</th>
+                  <th>时间</th>
                   <th>来源</th>
-                  <th>项目</th>
-                  <th>操作者</th>
+                  <th>项目 / 操作者</th>
                   <th>类型</th>
                   <th>对象</th>
                   <th>策略</th>
@@ -186,24 +246,25 @@ export function JobsView() {
                         : `${Math.round(j.elapsed_ms || 0)}ms`;
                     return (
                       <tr key={j.id}>
-                        <td className="mono" style={{ fontSize: 11, color: "var(--text-3)", whiteSpace: "nowrap" }}>
-                          {j.id}
+                        <td className="mono tnum" style={{ fontSize: 11, color: "var(--text-3)", whiteSpace: "nowrap" }} title={j.id}>
+                          #{j.id.replace(/^job-\d+-/, "")}
                         </td>
-                        <td>
+                        <td className="mono tnum" style={{ fontSize: 11, whiteSpace: "nowrap", color: "var(--text-2)" }} title={fmtTime(j.started_at)}>
+                          {fmtTimeCompact(j.started_at)}
+                        </td>
+                        <td style={{ whiteSpace: "nowrap" }}>
                           <span className={`badge ${j.source === "ui" ? "accent" : "info"}`}>
                             {j.source}
                           </span>
                         </td>
-                        <td className="mono" style={{ fontSize: 11, color: "var(--text-2)" }}>
-                          {j.project_slug || `#${j.project_id}`}
+                        <td className="mono" style={{ fontSize: 11, color: "var(--text-2)", whiteSpace: "nowrap" }}>
+                          <div>{j.project_slug || `#${j.project_id}`}</div>
+                          <div style={{ fontSize: 10, color: "var(--text-3)" }}>{j.actor || "-"}</div>
                         </td>
-                        <td className="mono" style={{ fontSize: 11, color: "var(--text-2)" }}>
-                          {j.actor || "-"}
-                        </td>
-                        <td><span className="badge muted">{j.media_type}</span></td>
+                        <td style={{ whiteSpace: "nowrap" }}><span className="badge muted">{j.media_type}</span></td>
                         <td
                           style={{
-                            maxWidth: 190,
+                            maxWidth: 150,
                             overflow: "hidden",
                             textOverflow: "ellipsis",
                             whiteSpace: "nowrap",
@@ -212,10 +273,10 @@ export function JobsView() {
                         >
                           {j.label || "-"}
                         </td>
-                        <td className="mono" style={{ fontSize: 11, color: "var(--text-2)" }}>
+                        <td className="mono" style={{ fontSize: 11, color: "var(--text-2)", whiteSpace: "nowrap" }}>
                           {j.profile}
                         </td>
-                        <td><span className="chip mono" style={{ fontSize: 10.5 }}>{j.stage || "-"}</span></td>
+                        <td style={{ whiteSpace: "nowrap" }}><span className="chip mono" style={{ fontSize: 10.5 }}>{j.stage || "-"}</span></td>
                         <td className="mono tnum" style={{ fontSize: 11.5, whiteSpace: "nowrap" }}>{elapsed}</td>
                         <td style={{ whiteSpace: "nowrap" }}>
                           {j.error ? (

@@ -135,6 +135,9 @@ pub struct NewAuditLog<'a> {
     pub model: Option<&'a str>,
     pub cloud_request_id: Option<&'a str>,
     pub summary_json: &'a str,
+    pub project_id: i64,
+    pub actor: &'a str,
+    pub evidence_id: Option<i64>,
 }
 
 pub struct NewListEntry<'a> {
@@ -174,6 +177,8 @@ impl ModerationStore {
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
             PRAGMA busy_timeout = 5000;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -16000;
 
             CREATE TABLE IF NOT EXISTS hash_lists (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -253,6 +258,7 @@ impl ModerationStore {
         )
         .map_err(|e| NsfwError::DbError(e.to_string()))?;
 
+        let _ = conn.execute_batch("PRAGMA mmap_size = 67108864;");
         Self::migrate_review_queue(&conn)?;
         crate::platform_store::init_platform_tables(&conn)?;
 
@@ -576,12 +582,14 @@ impl ModerationStore {
 
     pub fn insert_audit(&self, entry: NewAuditLog<'_>) -> Result<i64, NsfwError> {
         let now = now_unix_secs();
+        let project_id = if entry.project_id > 0 { entry.project_id } else { 1 };
+        let actor = if entry.actor.trim().is_empty() { "anonymous" } else { entry.actor };
         let conn = self.conn.lock().map_err(|_| NsfwError::DbError("store lock poisoned".into()))?;
         conn.execute(
             r#"
             INSERT INTO audit_logs
-            (ts, media_type, sha256, dhash, profile, trust_level, decision, action, l1_decision, risk_score, stage, model, cloud_request_id, summary_json)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+            (ts, media_type, sha256, dhash, profile, trust_level, decision, action, l1_decision, risk_score, stage, model, cloud_request_id, summary_json, project_id, actor, evidence_id)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
             "#,
             params![
                 now,
@@ -598,6 +606,9 @@ impl ModerationStore {
                 entry.model,
                 entry.cloud_request_id,
                 entry.summary_json,
+                project_id,
+                actor,
+                entry.evidence_id,
             ],
         )
         .map_err(|e| NsfwError::DbError(e.to_string()))?;
@@ -931,38 +942,84 @@ impl ModerationStore {
     }
 
     pub fn prune_expired(&self, retention_days: u64) -> Result<(usize, usize, usize), NsfwError> {
+        const PRUNE_BATCH: i64 = 1000;
+        const MAX_BATCHES: usize = 50;
         let reviews_expired = self.expire_overdue_reviews()?;
         let now = now_unix_secs();
         let audit_cutoff = now.saturating_sub((retention_days as i64) * 86_400);
         let conn = self.conn.lock().map_err(|_| NsfwError::DbError("store lock poisoned".into()))?;
-        let cache_del = conn
-            .execute("DELETE FROM result_cache WHERE expires_at <= ?1", params![now])
-            .map_err(|e| NsfwError::DbError(e.to_string()))?;
-        let audit_del = conn
-            .execute("DELETE FROM audit_logs WHERE ts < ?1", params![audit_cutoff])
-            .map_err(|e| NsfwError::DbError(e.to_string()))?;
-        let _ = conn.execute("DELETE FROM sessions WHERE expires_at <= ?1", params![now]);
-        let _ = conn.execute("DELETE FROM evidence_access_logs WHERE ts < ?1", params![audit_cutoff]);
+        let mut cache_del = 0usize;
+        for _ in 0..MAX_BATCHES {
+            let n = conn
+                .execute(
+                    "DELETE FROM result_cache WHERE cache_key IN (SELECT cache_key FROM result_cache WHERE expires_at <= ?1 LIMIT ?2)",
+                    params![now, PRUNE_BATCH],
+                )
+                .map_err(|e| NsfwError::DbError(e.to_string()))?;
+            cache_del += n;
+            if (n as i64) < PRUNE_BATCH {
+                break;
+            }
+        }
+        let mut audit_del = 0usize;
+        for _ in 0..MAX_BATCHES {
+            let n = conn
+                .execute(
+                    "DELETE FROM audit_logs WHERE id IN (SELECT id FROM audit_logs WHERE ts < ?1 LIMIT ?2)",
+                    params![audit_cutoff, PRUNE_BATCH],
+                )
+                .map_err(|e| NsfwError::DbError(e.to_string()))?;
+            audit_del += n;
+            if (n as i64) < PRUNE_BATCH {
+                break;
+            }
+        }
+        for _ in 0..MAX_BATCHES {
+            let n = conn
+                .execute(
+                    "DELETE FROM sessions WHERE token_hash IN (SELECT token_hash FROM sessions WHERE expires_at <= ?1 LIMIT ?2)",
+                    params![now, PRUNE_BATCH],
+                )
+                .unwrap_or(0);
+            if (n as i64) < PRUNE_BATCH {
+                break;
+            }
+        }
+        for _ in 0..MAX_BATCHES {
+            let n = conn
+                .execute(
+                    "DELETE FROM evidence_access_logs WHERE id IN (SELECT id FROM evidence_access_logs WHERE ts < ?1 LIMIT ?2)",
+                    params![audit_cutoff, PRUNE_BATCH],
+                )
+                .unwrap_or(0);
+            if (n as i64) < PRUNE_BATCH {
+                break;
+            }
+        }
         Ok((cache_del, audit_del, reviews_expired))
     }
 
     pub fn stats(&self) -> Result<StoreStats, NsfwError> {
         let now = now_unix_secs();
         let conn = self.conn.lock().map_err(|_| NsfwError::DbError("store lock poisoned".into()))?;
-        let count = |sql: &str| -> i64 {
-            conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0)
-        };
-        let blacklist_count: i64 = conn
+        let (audit_total, pass_count, review_count, block_count): (i64, i64, i64, i64) = conn
             .query_row(
-                "SELECT COUNT(*) FROM hash_lists WHERE kind = 'block' AND (expires_at IS NULL OR expires_at > ?1)",
-                params![now],
-                |r| r.get(0),
+                "SELECT COUNT(*), COALESCE(SUM(CASE WHEN decision = 'pass' THEN 1 ELSE 0 END), 0), COALESCE(SUM(CASE WHEN decision = 'review' THEN 1 ELSE 0 END), 0), COALESCE(SUM(CASE WHEN decision = 'block' THEN 1 ELSE 0 END), 0) FROM audit_logs",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
-            .unwrap_or(0);
-        let whitelist_count: i64 = conn
+            .unwrap_or((0, 0, 0, 0));
+        let (blacklist_count, whitelist_count): (i64, i64) = conn
             .query_row(
-                "SELECT COUNT(*) FROM hash_lists WHERE kind = 'white' AND (expires_at IS NULL OR expires_at > ?1)",
+                "SELECT COALESCE(SUM(CASE WHEN kind = 'block' THEN 1 ELSE 0 END), 0), COALESCE(SUM(CASE WHEN kind = 'white' THEN 1 ELSE 0 END), 0) FROM hash_lists WHERE expires_at IS NULL OR expires_at > ?1",
                 params![now],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap_or((0, 0));
+        let pending_reviews: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM review_queue WHERE status = 'pending'",
+                [],
                 |r| r.get(0),
             )
             .unwrap_or(0);
@@ -974,11 +1031,11 @@ impl ModerationStore {
             )
             .unwrap_or(0);
         Ok(StoreStats {
-            audit_total: count("SELECT COUNT(*) FROM audit_logs") as u64,
-            pass_count: count("SELECT COUNT(*) FROM audit_logs WHERE decision = 'pass'") as u64,
-            review_count: count("SELECT COUNT(*) FROM audit_logs WHERE decision = 'review'") as u64,
-            block_count: count("SELECT COUNT(*) FROM audit_logs WHERE decision = 'block'") as u64,
-            pending_reviews: count("SELECT COUNT(*) FROM review_queue WHERE status = 'pending'") as u64,
+            audit_total: audit_total.max(0) as u64,
+            pass_count: pass_count.max(0) as u64,
+            review_count: review_count.max(0) as u64,
+            block_count: block_count.max(0) as u64,
+            pending_reviews: pending_reviews.max(0) as u64,
             blacklist_count: blacklist_count.max(0) as u64,
             whitelist_count: whitelist_count.max(0) as u64,
             cache_count: cache_count.max(0) as u64,
@@ -1053,6 +1110,9 @@ mod tests {
                 model: Some("i3+freepik"),
                 cloud_request_id: None,
                 summary_json: "{}",
+                project_id: 1,
+                actor: "anonymous",
+                evidence_id: None,
             })
             .unwrap();
 

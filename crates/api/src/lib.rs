@@ -1319,12 +1319,12 @@ async fn classify_v2(
                 model: Some("l0-list"),
                 cloud_request_id: None,
                 summary_json: &summary.to_string(),
+                project_id,
+                actor: &auth.actor,
+                evidence_id: None,
             })
             .await
             .ok();
-        if let Some(aid) = audit_id {
-            state.store.tag_audit_project(aid, project_id, &auth.actor).await;
-        }
         job.finish_ok(stage, decision, action, risk);
 
         return Ok(Json(json!({
@@ -1404,17 +1404,17 @@ async fn classify_v2(
                         model: payload["model"].as_str(),
                         cloud_request_id: payload["cloud_review"]["request_id"].as_str(),
                     summary_json: &json!({"cache_hit": true, "job_id": job.id()}).to_string(),
+                    project_id,
+                    actor: &auth.actor,
+                    evidence_id: origin_evidence_id,
                 })
                 .await
                 .ok();
                 let mut linked_ev_url: Option<String> = None;
                 if let Some(aid) = audit_id {
                     job.set_audit_id(aid);
-                    state.store.tag_audit_project(aid, project_id, &auth.actor).await;
-                    if let Some(ev_id) = origin_evidence_id {
-                        if state.store.link_audit_evidence(aid, ev_id).await.is_ok() {
-                            linked_ev_url = Some(format!("/v2/evidence/{}", aid));
-                        }
+                    if origin_evidence_id.is_some() {
+                        linked_ev_url = Some(format!("/v2/evidence/{}", aid));
                     }
                 }
                 if let Some(obj) = payload.as_object_mut() {
@@ -1487,18 +1487,16 @@ async fn classify_v2(
                             model: payload["model"].as_str(),
                             cloud_request_id: payload["cloud_review"]["request_id"].as_str(),
                             summary_json: r#"{"single_flight":true}"#,
+                            project_id,
+                            actor: &auth.actor,
+                            evidence_id: origin_evidence_id,
                         })
                         .await
                         .ok();
-                    let mut linked_ev_url: Option<String> = None;
-                    if let Some(aid) = audit_id {
-                        state.store.tag_audit_project(aid, project_id, &auth.actor).await;
-                        if let Some(ev_id) = origin_evidence_id {
-                            if state.store.link_audit_evidence(aid, ev_id).await.is_ok() {
-                                linked_ev_url = Some(format!("/v2/evidence/{}", aid));
-                            }
-                        }
-                    }
+                    let linked_ev_url: Option<String> = match (audit_id, origin_evidence_id) {
+                        (Some(aid), Some(_)) => Some(format!("/v2/evidence/{}", aid)),
+                        _ => None,
+                    };
                     if let Some(obj) = payload.as_object_mut() {
                         obj.insert("cache_hit".into(), json!(true));
                         obj.insert("stage".into(), json!("l0-inflight"));
@@ -1592,12 +1590,12 @@ async fn classify_v2(
                     model: Some("l0-list"),
                     cloud_request_id: None,
                     summary_json: &summary.to_string(),
+                    project_id,
+                    actor: &auth.actor,
+                    evidence_id: None,
                 })
                 .await
                 .ok();
-            if let Some(aid) = audit_id {
-                state.store.tag_audit_project(aid, project_id, &auth.actor).await;
-            }
             job.finish_ok(stage, decision, action, risk);
 
             return Ok(Json(json!({
@@ -1864,12 +1862,14 @@ async fn classify_v2(
             model: Some(&l1_result.model),
             cloud_request_id: cloud_request_id.as_deref(),
             summary_json: &summary.to_string(),
+            project_id,
+            actor: &auth.actor,
+            evidence_id: None,
         })
         .await
         .ok();
     if let Some(aid) = audit_id {
         job.set_audit_id(aid);
-        state.store.tag_audit_project(aid, project_id, &auth.actor).await;
     }
 
     // Store compressed thumbnail according to `evidence_scope` (`all` or `flagged`), reusing decoded_img.
@@ -2141,12 +2141,12 @@ async fn classify_text(
                     model: Some("l0-list"),
                     cloud_request_id: None,
                     summary_json: &json!({"reason": hit.entry.reason}).to_string(),
+                    project_id,
+                    actor: &auth.actor,
+                    evidence_id: None,
                 })
                 .await
                 .ok();
-            if let Some(id) = aid {
-                state.store.tag_audit_project(id, project_id, &auth.actor).await;
-            }
             aid
         };
         job.finish_ok(stage, decision, action, risk);
@@ -2274,12 +2274,12 @@ async fn classify_text(
                 model: Some("aho-corasick+regex"),
                 cloud_request_id: cloud_request_id.as_deref(),
                 summary_json: &summary.to_string(),
+                project_id,
+                actor: &auth.actor,
+                evidence_id: None,
             })
             .await
             .ok();
-        if let Some(id) = aid {
-            state.store.tag_audit_project(id, project_id, &auth.actor).await;
-        }
         aid
     };
 
@@ -2600,12 +2600,12 @@ async fn classify_video(
                 model: Some("l0-list"),
                 cloud_request_id: None,
                 summary_json: &json!({"reason": hit.entry.reason}).to_string(),
+                project_id,
+                actor: &auth.actor,
+                evidence_id: None,
             })
             .await
             .ok();
-        if let Some(aid) = audit_id {
-            state.store.tag_audit_project(aid, project_id, &auth.actor).await;
-        }
         return Ok(Json(json!({
             "average": {},
             "max": {},
@@ -2935,12 +2935,14 @@ async fn classify_video(
                 "extra_reasons": extra_reasons,
             })
             .to_string(),
+            project_id,
+            actor: &auth.actor,
+            evidence_id: None,
         })
         .await
         .ok();
     if let Some(aid) = audit_id {
         job.set_audit_id(aid);
-        state.store.tag_audit_project(aid, project_id, &auth.actor).await;
     }
 
     // Extract single peak-risk frame thumbnail according to `evidence_scope` (`all` or `flagged`).
@@ -4037,12 +4039,12 @@ async fn classify_audio(
                     model: Some("l0-list"),
                     cloud_request_id: None,
                     summary_json: &json!({"reason": hit.entry.reason}).to_string(),
+                    project_id,
+                    actor: &auth.actor,
+                    evidence_id: None,
                 })
                 .await
                 .ok();
-            if let Some(id) = aid {
-                state.store.tag_audit_project(id, project_id, &auth.actor).await;
-            }
             aid
         };
         job.finish_ok(stage, decision, action, risk);
@@ -4208,12 +4210,14 @@ async fn classify_audio(
                     "review_policy": active_review_policy.as_str(),
                 })
                 .to_string(),
+                project_id,
+                actor: &auth.actor,
+                evidence_id: None,
             })
             .await
             .ok();
         if let Some(id) = aid {
             job.set_audit_id(id);
-            state.store.tag_audit_project(id, project_id, &auth.actor).await;
         }
         aid
     };

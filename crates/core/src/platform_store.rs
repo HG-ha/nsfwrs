@@ -232,6 +232,7 @@ pub(crate) fn init_platform_tables(conn: &Connection) -> Result<(), NsfwError> {
 
     let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_proj_id ON audit_logs(project_id, id DESC)", []);
     let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_proj_ts ON audit_logs(project_id, ts DESC)", []);
+    let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_evidence_id ON audit_logs(evidence_id)", []);
     let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_review_proj_id ON review_queue(project_id, status)", []);
     let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires_at)", []);
     let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_hash_lists_proj_dhash ON hash_lists(project_id, dhash)", []);
@@ -816,12 +817,15 @@ impl ModerationStore {
         let stage_pat = f.stage.as_deref().map(|s| format!("%{}%", s.to_lowercase()));
         let has_ev = f.has_evidence.map(|b| if b { 1i64 } else { 0i64 });
         let q_trimmed = f.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let (q_id, q_pat): (Option<i64>, Option<String>) = match q_trimmed {
+        let (q_id, q_sha, q_pat): (Option<i64>, Option<String>, Option<String>) = match q_trimmed {
             Some(s) if s.starts_with('#') && s.len() > 1 && s[1..].chars().all(|c| c.is_ascii_digit()) => {
-                (s[1..].parse::<i64>().ok(), None)
+                (s[1..].parse::<i64>().ok(), None, None)
             }
-            Some(s) => (None, Some(format!("%{}%", s.to_lowercase()))),
-            None => (None, None),
+            Some(s) if s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                (None, Some(s.to_ascii_lowercase()), None)
+            }
+            Some(s) => (None, None, Some(format!("%{}%", s.to_lowercase()))),
+            None => (None, None, None),
         };
         let sql = format!(
             r#"
@@ -835,9 +839,10 @@ impl ModerationStore {
               AND (?5 IS NULL OR ts >= ?5)
               AND (?6 IS NULL OR (?6 = 1 AND evidence_id IS NOT NULL) OR (?6 = 0 AND evidence_id IS NULL))
               AND (?7 IS NULL OR id = ?7)
-              AND (?8 IS NULL OR LOWER(sha256) LIKE ?8 OR LOWER(COALESCE(dhash,'')) LIKE ?8 OR LOWER(COALESCE(actor,'')) LIKE ?8 OR LOWER(COALESCE(model,'')) LIKE ?8 OR LOWER(stage) LIKE ?8 OR LOWER(COALESCE(cloud_request_id,'')) LIKE ?8 OR LOWER(COALESCE(summary_json,'')) LIKE ?8)
+              AND (?8 IS NULL OR sha256 = ?8)
+              AND (?9 IS NULL OR LOWER(sha256) LIKE ?9 OR LOWER(COALESCE(dhash,'')) LIKE ?9 OR LOWER(COALESCE(actor,'')) LIKE ?9 OR LOWER(COALESCE(model,'')) LIKE ?9 OR LOWER(stage) LIKE ?9 OR LOWER(COALESCE(cloud_request_id,'')) LIKE ?9 OR LOWER(COALESCE(summary_json,'')) LIKE ?9)
             ORDER BY id DESC
-            LIMIT ?9 OFFSET ?10
+            LIMIT ?10 OFFSET ?11
             "#,
             clause
         );
@@ -852,6 +857,7 @@ impl ModerationStore {
                     f.ts_from,
                     has_ev,
                     q_id,
+                    q_sha.as_deref(),
                     q_pat.as_deref(),
                     f.limit.clamp(1, 500) as i64,
                     f.offset as i64
@@ -899,12 +905,15 @@ impl ModerationStore {
         let stage_pat = f.stage.as_deref().map(|s| format!("%{}%", s.to_lowercase()));
         let has_ev = f.has_evidence.map(|b| if b { 1i64 } else { 0i64 });
         let q_trimmed = f.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let (q_id, q_pat): (Option<i64>, Option<String>) = match q_trimmed {
+        let (q_id, q_sha, q_pat): (Option<i64>, Option<String>, Option<String>) = match q_trimmed {
             Some(s) if s.starts_with('#') && s.len() > 1 && s[1..].chars().all(|c| c.is_ascii_digit()) => {
-                (s[1..].parse::<i64>().ok(), None)
+                (s[1..].parse::<i64>().ok(), None, None)
             }
-            Some(s) => (None, Some(format!("%{}%", s.to_lowercase()))),
-            None => (None, None),
+            Some(s) if s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                (None, Some(s.to_ascii_lowercase()), None)
+            }
+            Some(s) => (None, None, Some(format!("%{}%", s.to_lowercase()))),
+            None => (None, None, None),
         };
         let sql = format!(
             r#"
@@ -918,7 +927,8 @@ impl ModerationStore {
               AND (?5 IS NULL OR ts >= ?5)
               AND (?6 IS NULL OR (?6 = 1 AND evidence_id IS NOT NULL) OR (?6 = 0 AND evidence_id IS NULL))
               AND (?7 IS NULL OR id = ?7)
-              AND (?8 IS NULL OR LOWER(sha256) LIKE ?8 OR LOWER(COALESCE(dhash,'')) LIKE ?8 OR LOWER(COALESCE(actor,'')) LIKE ?8 OR LOWER(COALESCE(model,'')) LIKE ?8 OR LOWER(stage) LIKE ?8 OR LOWER(COALESCE(cloud_request_id,'')) LIKE ?8 OR LOWER(COALESCE(summary_json,'')) LIKE ?8)
+              AND (?8 IS NULL OR sha256 = ?8)
+              AND (?9 IS NULL OR LOWER(sha256) LIKE ?9 OR LOWER(COALESCE(dhash,'')) LIKE ?9 OR LOWER(COALESCE(actor,'')) LIKE ?9 OR LOWER(COALESCE(model,'')) LIKE ?9 OR LOWER(stage) LIKE ?9 OR LOWER(COALESCE(cloud_request_id,'')) LIKE ?9 OR LOWER(COALESCE(summary_json,'')) LIKE ?9)
             "#,
             clause
         );
@@ -933,6 +943,7 @@ impl ModerationStore {
                     f.ts_from,
                     has_ev,
                     q_id,
+                    q_sha.as_deref(),
                     q_pat.as_deref()
                 ],
                 |r| r.get(0),
@@ -1094,18 +1105,30 @@ impl ModerationStore {
         let now = now_unix_secs();
         let conn = self.conn.lock().map_err(|_| NsfwError::DbError("store lock poisoned".into()))?;
         let clause = project_filter_clause("project_id", allowed);
-        let cnt = |sql: String| -> i64 { conn.query_row(&sql, [], |r| r.get(0)).unwrap_or(0) };
-        let blk: i64 = conn
+        let (audit_total, pass_count, review_count, block_count): (i64, i64, i64, i64) = conn
             .query_row(
-                &format!("SELECT COUNT(*) FROM hash_lists WHERE {} AND kind='block' AND (expires_at IS NULL OR expires_at > ?1)", clause),
-                params![now],
-                |r| r.get(0),
+                &format!(
+                    "SELECT COUNT(*), COALESCE(SUM(CASE WHEN decision='pass' THEN 1 ELSE 0 END), 0), COALESCE(SUM(CASE WHEN decision='review' THEN 1 ELSE 0 END), 0), COALESCE(SUM(CASE WHEN decision='block' THEN 1 ELSE 0 END), 0) FROM audit_logs WHERE {}",
+                    clause
+                ),
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
-            .unwrap_or(0);
-        let wht: i64 = conn
+            .unwrap_or((0, 0, 0, 0));
+        let (blk, wht): (i64, i64) = conn
             .query_row(
-                &format!("SELECT COUNT(*) FROM hash_lists WHERE {} AND kind='white' AND (expires_at IS NULL OR expires_at > ?1)", clause),
+                &format!(
+                    "SELECT COALESCE(SUM(CASE WHEN kind='block' THEN 1 ELSE 0 END), 0), COALESCE(SUM(CASE WHEN kind='white' THEN 1 ELSE 0 END), 0) FROM hash_lists WHERE {} AND (expires_at IS NULL OR expires_at > ?1)",
+                    clause
+                ),
                 params![now],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap_or((0, 0));
+        let pending_reviews: i64 = conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM review_queue WHERE {} AND status='pending'", clause),
+                [],
                 |r| r.get(0),
             )
             .unwrap_or(0);
@@ -1113,11 +1136,11 @@ impl ModerationStore {
             .query_row("SELECT COUNT(*) FROM result_cache WHERE expires_at > ?1", params![now], |r| r.get(0))
             .unwrap_or(0);
         Ok(StoreStats {
-            audit_total: cnt(format!("SELECT COUNT(*) FROM audit_logs WHERE {}", clause)) as u64,
-            pass_count: cnt(format!("SELECT COUNT(*) FROM audit_logs WHERE {} AND decision='pass'", clause)) as u64,
-            review_count: cnt(format!("SELECT COUNT(*) FROM audit_logs WHERE {} AND decision='review'", clause)) as u64,
-            block_count: cnt(format!("SELECT COUNT(*) FROM audit_logs WHERE {} AND decision='block'", clause)) as u64,
-            pending_reviews: cnt(format!("SELECT COUNT(*) FROM review_queue WHERE {} AND status='pending'", clause)) as u64,
+            audit_total: audit_total.max(0) as u64,
+            pass_count: pass_count.max(0) as u64,
+            review_count: review_count.max(0) as u64,
+            block_count: block_count.max(0) as u64,
+            pending_reviews: pending_reviews.max(0) as u64,
             blacklist_count: blk.max(0) as u64,
             whitelist_count: wht.max(0) as u64,
             cache_count: cache_count.max(0) as u64,
@@ -1510,18 +1533,18 @@ mod tests {
                 trust_level: "normal", decision: "review", action: "hold",
                 l1_decision: Some("review"), risk_score: 0.4, stage: "l1", model: None,
                 cloud_request_id: None, summary_json: "{}",
+                project_id: 1, actor: "bob", evidence_id: None,
             })
             .unwrap();
-        store.tag_audit_project(a1, 1, "bob");
         let a2 = store
             .insert_audit(crate::store::NewAuditLog {
                 media_type: "image", sha256: "s2", dhash: None, profile: "ecommerce",
                 trust_level: "normal", decision: "block", action: "block",
                 l1_decision: Some("block"), risk_score: 0.9, stage: "l1", model: None,
                 cloud_request_id: None, summary_json: "{}",
+                project_id: p2.id, actor: "alice", evidence_id: None,
             })
             .unwrap();
-        store.tag_audit_project(a2, p2.id, "alice");
         let ev = store.insert_evidence(a2, p2.id, "local", "20261224/shop/s2.jpg", "image/jpeg", 1234, "thumb_blur", 3600).unwrap();
         assert!(ev > 0);
 
@@ -1568,5 +1591,54 @@ mod tests {
         assert_eq!(d_shop.window_block, 1);
         assert_eq!(d_shop.recent_alerts.len(), 1);
         assert_eq!(d_shop.recent_alerts[0].project_id, p2.id);
+
+        // Single-pass stats, idx_audit_evidence_id index, and exact 64-hex SHA-256 fast path.
+        let idx_exists: i64 = store
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_audit_evidence_id'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(idx_exists, 1);
+        let st_all = store.stats_scoped(None).unwrap();
+        assert_eq!(st_all.audit_total, 2);
+        assert_eq!(st_all.review_count, 1);
+        assert_eq!(st_all.block_count, 1);
+        let st_global = store.stats().unwrap();
+        assert_eq!(st_global.audit_total, 2);
+        assert_eq!(st_global.review_count, 1);
+        assert_eq!(st_global.block_count, 1);
+        let by_a1 = store.query_audit_scoped(&AuditFilter { q: Some(format!("#{}", a1)), limit: 10, ..Default::default() }, None).unwrap();
+        assert_eq!(by_a1.len(), 1);
+        assert_eq!(by_a1[0].0.sha256, "s1");
+
+        let exact_sha = "a".repeat(64);
+        let a3 = store
+            .insert_audit(crate::store::NewAuditLog {
+                media_type: "image", sha256: &exact_sha, dhash: None, profile: "default",
+                trust_level: "normal", decision: "pass", action: "pass",
+                l1_decision: Some("pass"), risk_score: 0.01, stage: "l0-cache", model: None,
+                cloud_request_id: None, summary_json: "{}",
+                project_id: 1, actor: "bob", evidence_id: Some(ev),
+            })
+            .unwrap();
+        let sha_hit = store.query_audit_scoped(&AuditFilter { q: Some(exact_sha.to_uppercase()), limit: 10, ..Default::default() }, None).unwrap();
+        assert_eq!(sha_hit.len(), 1);
+        assert_eq!(sha_hit[0].0.id, a3);
+        assert_eq!(sha_hit[0].3, Some(ev));
+        let sha_miss = store.query_audit_scoped(&AuditFilter { q: Some("b".repeat(64)), limit: 10, ..Default::default() }, None).unwrap();
+        assert_eq!(sha_miss.len(), 0);
+        let sha_cnt = store.count_audit_scoped(&AuditFilter { q: Some(exact_sha), limit: 10, ..Default::default() }, None).unwrap();
+        assert_eq!(sha_cnt, 1);
+
+        // Expired cache & retention cleanup still work with batched DELETE.
+        store.set_cached("exp-k", "sha-exp", "default", "pass", "pass", 0.0, "l1", "{}", 1).unwrap();
+        let (c_del, a_del, _) = store.prune_expired(180).unwrap();
+        assert_eq!(c_del, 0); // expires_at is >= now+60 (min clamp)
+        assert_eq!(a_del, 0);
     }
 }

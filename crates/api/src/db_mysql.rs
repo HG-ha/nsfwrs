@@ -95,7 +95,8 @@ pub(crate) async fn connect_and_init(url: &str) -> Result<MySqlPool, NsfwError> 
             INDEX idx_audit_prof (profile),
             INDEX idx_audit_sha (sha256),
             INDEX idx_audit_proj_id (project_id, id),
-            INDEX idx_audit_proj_ts (project_id, ts)
+            INDEX idx_audit_proj_ts (project_id, ts),
+            INDEX idx_audit_evidence_id (evidence_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"#,
         r#"CREATE TABLE IF NOT EXISTS review_queue (
             id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -201,6 +202,21 @@ pub(crate) async fn connect_and_init(url: &str) -> Result<MySqlPool, NsfwError> 
 
     for s in stmts {
         sqlx::query(s).execute(&pool).await.map_err(db_err)?;
+    }
+
+    // Idempotent index migration compatible with both MySQL 8 and MariaDB
+    // (MySQL 8 does not support `CREATE INDEX IF NOT EXISTS`).
+    let has_ev_idx: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM information_schema.statistics \
+         WHERE table_schema = DATABASE() AND table_name = 'audit_logs' AND index_name = 'idx_audit_evidence_id'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap_or(0);
+    if has_ev_idx == 0 {
+        let _ = sqlx::query("CREATE INDEX idx_audit_evidence_id ON audit_logs (evidence_id)")
+            .execute(&pool)
+            .await;
     }
 
     let now = now_unix_secs();
@@ -545,9 +561,11 @@ pub(crate) async fn set_cached(
 
 pub(crate) async fn insert_audit(pool: &MySqlPool, entry: NewAuditLog<'_>) -> Result<i64, NsfwError> {
     let now = now_unix_secs();
+    let project_id = if entry.project_id > 0 { entry.project_id } else { 1 };
+    let actor = if entry.actor.trim().is_empty() { "anonymous" } else { entry.actor };
     let res = sqlx::query(
-        "INSERT INTO audit_logs (ts, media_type, sha256, dhash, profile, trust_level, decision, action, l1_decision, risk_score, stage, model, cloud_request_id, summary_json) \
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO audit_logs (ts, media_type, sha256, dhash, profile, trust_level, decision, action, l1_decision, risk_score, stage, model, cloud_request_id, summary_json, project_id, actor, evidence_id) \
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
     )
     .bind(now)
     .bind(entry.media_type)
@@ -563,6 +581,9 @@ pub(crate) async fn insert_audit(pool: &MySqlPool, entry: NewAuditLog<'_>) -> Re
     .bind(entry.model)
     .bind(entry.cloud_request_id)
     .bind(entry.summary_json)
+    .bind(project_id)
+    .bind(actor)
+    .bind(entry.evidence_id)
     .execute(pool)
     .await
     .map_err(db_err)?;
@@ -770,51 +791,108 @@ pub(crate) async fn expire_overdue_reviews(pool: &MySqlPool) -> Result<usize, Ns
 }
 
 pub(crate) async fn prune_expired(pool: &MySqlPool, retention_days: u64) -> Result<(usize, usize, usize), NsfwError> {
+    const PRUNE_BATCH: i64 = 1000;
+    const MAX_BATCHES: usize = 50;
     let now = now_unix_secs();
-    let c_del = sqlx::query("DELETE FROM result_cache WHERE expires_at <= ?")
-        .bind(now)
-        .execute(pool)
-        .await
-        .map_err(db_err)?
-        .rows_affected() as usize;
+    let mut c_del = 0usize;
+    for _ in 0..MAX_BATCHES {
+        let n = sqlx::query("DELETE FROM result_cache WHERE expires_at <= ? LIMIT ?")
+            .bind(now)
+            .bind(PRUNE_BATCH)
+            .execute(pool)
+            .await
+            .map_err(db_err)?
+            .rows_affected() as usize;
+        c_del += n;
+        if (n as i64) < PRUNE_BATCH {
+            break;
+        }
+    }
     let cutoff = now.saturating_sub((retention_days.max(1) as i64).saturating_mul(86400));
-    let a_del = sqlx::query("DELETE FROM audit_logs WHERE ts < ?")
-        .bind(cutoff)
-        .execute(pool)
-        .await
-        .map_err(db_err)?
-        .rows_affected() as usize;
+    let mut a_del = 0usize;
+    for _ in 0..MAX_BATCHES {
+        let n = sqlx::query("DELETE FROM audit_logs WHERE ts < ? LIMIT ?")
+            .bind(cutoff)
+            .bind(PRUNE_BATCH)
+            .execute(pool)
+            .await
+            .map_err(db_err)?
+            .rows_affected() as usize;
+        a_del += n;
+        if (n as i64) < PRUNE_BATCH {
+            break;
+        }
+    }
     let exp = expire_overdue_reviews(pool).await.unwrap_or(0);
-    let _ = sqlx::query("DELETE FROM sessions WHERE expires_at <= ?")
-        .bind(now)
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM evidence_access_logs WHERE ts < ?")
-        .bind(cutoff)
-        .execute(pool)
-        .await;
+    for _ in 0..MAX_BATCHES {
+        let n = sqlx::query("DELETE FROM sessions WHERE expires_at <= ? LIMIT ?")
+            .bind(now)
+            .bind(PRUNE_BATCH)
+            .execute(pool)
+            .await
+            .map(|r| r.rows_affected() as usize)
+            .unwrap_or(0);
+        if (n as i64) < PRUNE_BATCH {
+            break;
+        }
+    }
+    for _ in 0..MAX_BATCHES {
+        let n = sqlx::query("DELETE FROM evidence_access_logs WHERE ts < ? LIMIT ?")
+            .bind(cutoff)
+            .bind(PRUNE_BATCH)
+            .execute(pool)
+            .await
+            .map(|r| r.rows_affected() as usize)
+            .unwrap_or(0);
+        if (n as i64) < PRUNE_BATCH {
+            break;
+        }
+    }
     Ok((c_del, a_del, exp))
 }
 
 pub(crate) async fn stats_scoped(pool: &MySqlPool, allowed: Option<&[i64]>) -> Result<StoreStats, NsfwError> {
     let now = now_unix_secs();
     let cl = project_clause("project_id", allowed);
-    let q_cnt = |sql: String| async move {
-        sqlx::query_scalar::<_, i64>(&sql).fetch_one(pool).await.unwrap_or(0).max(0) as u64
+    let audit_row = sqlx::query(&format!(
+        "SELECT CAST(COUNT(*) AS SIGNED) AS total, \
+                CAST(COALESCE(SUM(CASE WHEN decision='pass' THEN 1 ELSE 0 END), 0) AS SIGNED) AS pass_c, \
+                CAST(COALESCE(SUM(CASE WHEN decision='review' THEN 1 ELSE 0 END), 0) AS SIGNED) AS review_c, \
+                CAST(COALESCE(SUM(CASE WHEN decision='block' THEN 1 ELSE 0 END), 0) AS SIGNED) AS block_c \
+         FROM audit_logs WHERE {}",
+        cl
+    ))
+    .fetch_one(pool)
+    .await;
+    let (audit_total, pass_count, review_count, block_count) = match audit_row {
+        Ok(r) => (
+            r.get::<i64, _>("total").max(0) as u64,
+            r.get::<i64, _>("pass_c").max(0) as u64,
+            r.get::<i64, _>("review_c").max(0) as u64,
+            r.get::<i64, _>("block_c").max(0) as u64,
+        ),
+        Err(_) => (0, 0, 0, 0),
     };
-    let blk: i64 = sqlx::query_scalar(&format!(
-        "SELECT COUNT(*) FROM hash_lists WHERE {} AND kind='block' AND (expires_at IS NULL OR expires_at > ?)",
+    let list_row = sqlx::query(&format!(
+        "SELECT CAST(COALESCE(SUM(CASE WHEN kind='block' THEN 1 ELSE 0 END), 0) AS SIGNED) AS blk, \
+                CAST(COALESCE(SUM(CASE WHEN kind='white' THEN 1 ELSE 0 END), 0) AS SIGNED) AS wht \
+         FROM hash_lists WHERE {} AND (expires_at IS NULL OR expires_at > ?)",
         cl
     ))
     .bind(now)
     .fetch_one(pool)
-    .await
-    .unwrap_or(0);
-    let wht: i64 = sqlx::query_scalar(&format!(
-        "SELECT COUNT(*) FROM hash_lists WHERE {} AND kind='white' AND (expires_at IS NULL OR expires_at > ?)",
+    .await;
+    let (blk, wht) = match list_row {
+        Ok(r) => (
+            r.get::<i64, _>("blk").max(0) as u64,
+            r.get::<i64, _>("wht").max(0) as u64,
+        ),
+        Err(_) => (0, 0),
+    };
+    let pending_reviews: i64 = sqlx::query_scalar(&format!(
+        "SELECT COUNT(*) FROM review_queue WHERE {} AND status='pending'",
         cl
     ))
-    .bind(now)
     .fetch_one(pool)
     .await
     .unwrap_or(0);
@@ -824,13 +902,13 @@ pub(crate) async fn stats_scoped(pool: &MySqlPool, allowed: Option<&[i64]>) -> R
         .await
         .unwrap_or(0);
     Ok(StoreStats {
-        audit_total: q_cnt(format!("SELECT COUNT(*) FROM audit_logs WHERE {}", cl)).await,
-        pass_count: q_cnt(format!("SELECT COUNT(*) FROM audit_logs WHERE {} AND decision='pass'", cl)).await,
-        review_count: q_cnt(format!("SELECT COUNT(*) FROM audit_logs WHERE {} AND decision='review'", cl)).await,
-        block_count: q_cnt(format!("SELECT COUNT(*) FROM audit_logs WHERE {} AND decision='block'", cl)).await,
-        pending_reviews: q_cnt(format!("SELECT COUNT(*) FROM review_queue WHERE {} AND status='pending'", cl)).await,
-        blacklist_count: blk.max(0) as u64,
-        whitelist_count: wht.max(0) as u64,
+        audit_total,
+        pass_count,
+        review_count,
+        block_count,
+        pending_reviews: pending_reviews.max(0) as u64,
+        blacklist_count: blk,
+        whitelist_count: wht,
         cache_count: cache_count.max(0) as u64,
     })
 }
@@ -1268,16 +1346,6 @@ pub(crate) async fn insert_evidence(
     Ok(id)
 }
 
-pub(crate) async fn link_audit_evidence(pool: &MySqlPool, audit_id: i64, evidence_id: i64) -> Result<(), NsfwError> {
-    sqlx::query("UPDATE audit_logs SET evidence_id = ? WHERE id = ?")
-        .bind(evidence_id)
-        .bind(audit_id)
-        .execute(pool)
-        .await
-        .map_err(db_err)?;
-    Ok(())
-}
-
 pub(crate) async fn get_evidence_by_audit(pool: &MySqlPool, audit_id: i64) -> Result<Option<EvidenceRecord>, NsfwError> {
     let row = sqlx::query(
         "SELECT e.id, e.audit_id, e.project_id, e.backend, e.object_key, e.content_type, e.size_bytes, e.mode, e.created_at, e.expires_at \
@@ -1381,15 +1449,6 @@ pub(crate) async fn count_evidence_access_logs(pool: &MySqlPool, allowed: Option
     Ok(c.max(0) as u64)
 }
 
-pub(crate) async fn tag_audit_project(pool: &MySqlPool, audit_id: i64, project_id: i64, actor: &str) {
-    let _ = sqlx::query("UPDATE audit_logs SET project_id=?, actor=? WHERE id=?")
-        .bind(project_id)
-        .bind(actor)
-        .bind(audit_id)
-        .execute(pool)
-        .await;
-}
-
 pub(crate) async fn tag_review_project(pool: &MySqlPool, review_id: i64, project_id: i64) {
     let _ = sqlx::query("UPDATE review_queue SET project_id=? WHERE id=?")
         .bind(project_id)
@@ -1415,12 +1474,15 @@ pub(crate) async fn query_audit_scoped(
     let stage_pat = f.stage.as_deref().map(|s| format!("%{}%", s.to_lowercase()));
     let has_ev = f.has_evidence.map(|b| if b { 1i32 } else { 0i32 });
     let q_trimmed = f.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let (q_id, q_pat): (Option<i64>, Option<String>) = match q_trimmed {
+    let (q_id, q_sha, q_pat): (Option<i64>, Option<String>, Option<String>) = match q_trimmed {
         Some(s) if s.starts_with('#') && s.len() > 1 && s[1..].chars().all(|c| c.is_ascii_digit()) => {
-            (s[1..].parse::<i64>().ok(), None)
+            (s[1..].parse::<i64>().ok(), None, None)
         }
-        Some(s) => (None, Some(format!("%{}%", s.to_lowercase()))),
-        None => (None, None),
+        Some(s) if s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            (None, Some(s.to_ascii_lowercase()), None)
+        }
+        Some(s) => (None, None, Some(format!("%{}%", s.to_lowercase()))),
+        None => (None, None, None),
     };
     let rows = sqlx::query(&format!(
         "SELECT id, ts, media_type, sha256, dhash, profile, trust_level, decision, action, l1_decision, risk_score, stage, model, cloud_request_id, summary_json, project_id, actor, evidence_id \
@@ -1433,6 +1495,7 @@ pub(crate) async fn query_audit_scoped(
            AND (? IS NULL OR ts >= ?) \
            AND (? IS NULL OR (? = 1 AND evidence_id IS NOT NULL) OR (? = 0 AND evidence_id IS NULL)) \
            AND (? IS NULL OR id = ?) \
+           AND (? IS NULL OR sha256 = ?) \
            AND (? IS NULL OR LOWER(sha256) LIKE ? OR LOWER(COALESCE(dhash,'')) LIKE ? OR LOWER(COALESCE(actor,'')) LIKE ? OR LOWER(COALESCE(model,'')) LIKE ? OR LOWER(stage) LIKE ? OR LOWER(COALESCE(cloud_request_id,'')) LIKE ? OR LOWER(COALESCE(summary_json,'')) LIKE ?) \
          ORDER BY id DESC LIMIT ? OFFSET ?",
         cl
@@ -1452,6 +1515,8 @@ pub(crate) async fn query_audit_scoped(
     .bind(has_ev)
     .bind(q_id)
     .bind(q_id)
+    .bind(q_sha.as_deref())
+    .bind(q_sha.as_deref())
     .bind(q_pat.as_deref())
     .bind(q_pat.as_deref())
     .bind(q_pat.as_deref())
@@ -1476,12 +1541,15 @@ pub(crate) async fn count_audit_scoped(pool: &MySqlPool, f: &AuditFilter, allowe
     let stage_pat = f.stage.as_deref().map(|s| format!("%{}%", s.to_lowercase()));
     let has_ev = f.has_evidence.map(|b| if b { 1i32 } else { 0i32 });
     let q_trimmed = f.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let (q_id, q_pat): (Option<i64>, Option<String>) = match q_trimmed {
+    let (q_id, q_sha, q_pat): (Option<i64>, Option<String>, Option<String>) = match q_trimmed {
         Some(s) if s.starts_with('#') && s.len() > 1 && s[1..].chars().all(|c| c.is_ascii_digit()) => {
-            (s[1..].parse::<i64>().ok(), None)
+            (s[1..].parse::<i64>().ok(), None, None)
         }
-        Some(s) => (None, Some(format!("%{}%", s.to_lowercase()))),
-        None => (None, None),
+        Some(s) if s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            (None, Some(s.to_ascii_lowercase()), None)
+        }
+        Some(s) => (None, None, Some(format!("%{}%", s.to_lowercase()))),
+        None => (None, None, None),
     };
     let c: i64 = sqlx::query_scalar(&format!(
         "SELECT COUNT(*) FROM audit_logs \
@@ -1493,6 +1561,7 @@ pub(crate) async fn count_audit_scoped(pool: &MySqlPool, f: &AuditFilter, allowe
            AND (? IS NULL OR ts >= ?) \
            AND (? IS NULL OR (? = 1 AND evidence_id IS NOT NULL) OR (? = 0 AND evidence_id IS NULL)) \
            AND (? IS NULL OR id = ?) \
+           AND (? IS NULL OR sha256 = ?) \
            AND (? IS NULL OR LOWER(sha256) LIKE ? OR LOWER(COALESCE(dhash,'')) LIKE ? OR LOWER(COALESCE(actor,'')) LIKE ? OR LOWER(COALESCE(model,'')) LIKE ? OR LOWER(stage) LIKE ? OR LOWER(COALESCE(cloud_request_id,'')) LIKE ? OR LOWER(COALESCE(summary_json,'')) LIKE ?)",
         cl
     ))
@@ -1511,6 +1580,8 @@ pub(crate) async fn count_audit_scoped(pool: &MySqlPool, f: &AuditFilter, allowe
     .bind(has_ev)
     .bind(q_id)
     .bind(q_id)
+    .bind(q_sha.as_deref())
+    .bind(q_sha.as_deref())
     .bind(q_pat.as_deref())
     .bind(q_pat.as_deref())
     .bind(q_pat.as_deref())

@@ -266,6 +266,9 @@ impl AppStore {
                 let model = entry.model.map(str::to_string);
                 let cloud_request_id = entry.cloud_request_id.map(str::to_string);
                 let summary_json = entry.summary_json.to_string();
+                let project_id = entry.project_id;
+                let actor = entry.actor.to_string();
+                let evidence_id = entry.evidence_id;
                 run_sqlite(s, move |s| {
                     s.insert_audit(NewAuditLog {
                         media_type: &media_type,
@@ -281,6 +284,9 @@ impl AppStore {
                         model: model.as_deref(),
                         cloud_request_id: cloud_request_id.as_deref(),
                         summary_json: &summary_json,
+                        project_id,
+                        actor: &actor,
+                        evidence_id,
                     })
                 })
                 .await
@@ -693,16 +699,6 @@ impl AppStore {
         }
     }
 
-    pub async fn link_audit_evidence(&self, audit_id: i64, evidence_id: i64) -> Result<(), NsfwError> {
-        match &self.inner {
-            StoreBackend::Sqlite(s) => run_sqlite(s, move |s| s.link_audit_evidence(audit_id, evidence_id)).await,
-            #[cfg(feature = "postgres")]
-            StoreBackend::Postgres(p) => db_pg::link_audit_evidence(p, audit_id, evidence_id).await,
-            #[cfg(feature = "mysql")]
-            StoreBackend::Mysql(p) => db_mysql::link_audit_evidence(p, audit_id, evidence_id).await,
-        }
-    }
-
     pub async fn get_evidence_by_audit(&self, audit_id: i64) -> Result<Option<EvidenceRecord>, NsfwError> {
         match &self.inner {
             StoreBackend::Sqlite(s) => run_sqlite(s, move |s| s.get_evidence_by_audit(audit_id)).await,
@@ -770,23 +766,6 @@ impl AppStore {
             StoreBackend::Postgres(p) => db_pg::count_evidence_access_logs(p, allowed).await,
             #[cfg(feature = "mysql")]
             StoreBackend::Mysql(p) => db_mysql::count_evidence_access_logs(p, allowed).await,
-        }
-    }
-
-    pub async fn tag_audit_project(&self, audit_id: i64, project_id: i64, actor: &str) {
-        match &self.inner {
-            StoreBackend::Sqlite(s) => {
-                let actor = actor.to_string();
-                let _ = run_sqlite(s, move |s| {
-                    s.tag_audit_project(audit_id, project_id, &actor);
-                    Ok(())
-                })
-                .await;
-            }
-            #[cfg(feature = "postgres")]
-            StoreBackend::Postgres(p) => db_pg::tag_audit_project(p, audit_id, project_id, actor).await,
-            #[cfg(feature = "mysql")]
-            StoreBackend::Mysql(p) => db_mysql::tag_audit_project(p, audit_id, project_id, actor).await,
         }
     }
 

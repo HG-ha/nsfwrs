@@ -1,3 +1,5 @@
+> [中文](api.md) · [English](../en/api.md)
+
 # 接口与 CLI 说明
 
 服务启动后内置交互式文档 `GET /docs` 与 OpenAPI 描述 `GET /openapi.json`。

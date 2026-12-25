@@ -1,3 +1,5 @@
+> [中文](benchmarks.md) · [English](../en/benchmarks.md)
+
 # 性能基准与选型建议
 
 测试环境：DGX Spark 宿主机（`aarch64` / `20 vCPU`），容器镜像不含模型文件（运行时只读挂载 `i3 + freepik + PP-OCRv5 + Qwen3-ASR-0.6B`）。

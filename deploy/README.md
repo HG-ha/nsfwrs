@@ -1,3 +1,5 @@
+> [中文](README.md) · [English](README.en.md)
+
 # nsfwrs 集群部署说明
 
 `nsfwrs` 默认以 **SQLite 单机模式** 零依赖启动；当启用 `cluster`（或 `postgres` / `mysql` / `redis-cache`）Cargo 特性后，可通过环境变量无缝切换为多副本无状态集群。

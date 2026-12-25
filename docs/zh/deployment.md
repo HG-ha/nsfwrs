@@ -1,3 +1,5 @@
+> [中文](deployment.md) · [English](../en/deployment.md)
+
 # 部署与配置
 
 ## Docker 镜像（多架构）
@@ -30,7 +32,7 @@ docker compose -f docker-compose.cuda.yml up -d
 
 ### 3. 多副本集群（PostgreSQL / MySQL + Redis + S3）
 
-详见 [deploy/README.md](../deploy/README.md) 与 [deploy/docker-compose.cluster.yml](../deploy/docker-compose.cluster.yml)。
+详见 [deploy/README.md](../../deploy/README.md) 与 [deploy/docker-compose.cluster.yml](../../deploy/docker-compose.cluster.yml)。
 
 ## 模型挂载目录
 

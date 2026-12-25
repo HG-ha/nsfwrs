@@ -2,6 +2,7 @@
   <img src="assets/logo.svg" width="64" height="64" alt="nsfwrs logo" />
   <h1>nsfwrs</h1>
   <p>基于 Rust 的离线优先多模态内容审核服务与 CLI（图片 · 视频 · 文字 · 音频）</p>
+  <p><strong>中文</strong> · <a href="README.en.md">English</a></p>
   <p>
     <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg" /></a>
     <img alt="Rust" src="https://img.shields.io/badge/rust-stable-orange.svg" />
@@ -59,10 +60,10 @@ nsfwrs video.mp4 --fps 1.0 -f 120
 
 | 文档 | 内容 |
 | --- | --- |
-| [部署与配置](docs/deployment.md) | Docker 多架构镜像标签、单机 CPU/CUDA/集群启动、模型目录、全部常用环境变量 |
-| [接口与 CLI](docs/api.md) | 四模态审核 API、策略与词库、复核策略、审计与鉴权接口、CLI 参数 |
-| [性能基准](docs/benchmarks.md) | `cpu`（20 vCPU / 4 vCPU 并发 QPS、延迟、内存）与 `cuda13` 实测对比及选型建议 |
-| [源码构建与 CI](docs/development.md) | 前后端编译、平台特性、模型导出（`marqo` / `freepik`）、测试、GHCR + Docker Hub 自动构建 |
+| [部署与配置](docs/zh/deployment.md) | Docker 多架构镜像标签、单机 CPU/CUDA/集群启动、模型目录、全部常用环境变量 |
+| [接口与 CLI](docs/zh/api.md) | 四模态审核 API、策略与词库、复核策略、审计与鉴权接口、CLI 参数 |
+| [性能基准](docs/zh/benchmarks.md) | `cpu`（20 vCPU / 4 vCPU 并发 QPS、延迟、内存）与 `cuda13` 实测对比及选型建议 |
+| [源码构建与 CI](docs/zh/development.md) | 前后端编译、平台特性、模型导出（`marqo` / `freepik`）、测试、GHCR + Docker Hub 自动构建 |
 | [集群部署说明](deploy/README.md) | PostgreSQL / MySQL + Redis + RustFS 多副本部署与同步机制 |
 | [第三方声明](THIRD_PARTY_NOTICES.md) | 依赖组件与模型许可证来源 |
 

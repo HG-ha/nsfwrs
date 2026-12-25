@@ -97,7 +97,26 @@ HF_ENDPOINT=https://hf-mirror.com NSFWRS_USE_CHINA_MIRROR=1 ./scripts/download_m
 
 ---
 
-## 2. Docker 镜像（多架构）
+## 2. 系统环境依赖
+
+### 使用 Docker（推荐）
+- **`cpu` / `cpu-lite`**：宿主机只需安装 Docker（镜像基于 `ubuntu:24.04`，已内置 `ffmpeg`、`curl` 与 `libopenblas0`；无需关心宿主机 glibc 版本）。
+- **`cuda13`**：宿主机需安装 **NVIDIA Container Toolkit** 与支持 **CUDA 13.0** 的驱动（镜像基于 `nvidia/cuda:13.0.0-base-ubuntu24.04`，已内置 `cuda-cudart-13-0`、`libcublas-13-0`、`libcurand-13-0`、`libcudnn9-cuda-13` 及 ORT CUDA/TensorRT Provider；驱动最低兼容声明 `>= 535`，推荐 `>= 580`）。
+- 宿主机数据目录权限：容器以非 root 用户 **`uid=10001`** 运行，Linux 下挂载 `./data` 前请执行 `chown -R 10001:10001 ./data`。
+
+### 直接运行 Release 二进制
+| 平台 / 产物 | 系统与运行库要求 |
+| --- | --- |
+| **Linux `x86_64`**（`nsfwrs-0.2.0-linux-x86_64`） | **`glibc >= 2.39`**、`libstdc++`（**`GLIBCXX >= 3.4.31`**）、`libgcc_s.so.1`（即 Ubuntu 24.04+ / Debian 13+；**不支持** Ubuntu 22.04 `glibc 2.35` 或 CentOS 7/8，老系统请改用 Docker）。该 Release 未开启 `asr`，**不需要** `libopenblas`；TLS 使用 `rustls`，**不需要** OpenSSL 运行时库。 |
+| **Linux 自行开启 `--features asr`** | 除上述条件外，另需 `libopenblas0`（及 `libgfortran5`）。 |
+| **Windows `x86_64`**（`-cpu.exe` / `-gpu.exe`） | Windows 10 `1903+` / Windows 11（64 位）；`-gpu.exe` 依赖系统内置 **DirectML**（兼容 NVIDIA / AMD / Intel 显卡，无需安装 CUDA）。 |
+| **音视频审核（全平台裸机）** | 需要 `PATH` 中安装 **`ffmpeg` 与 `ffprobe`**（镜像内置 `6.1.1`，亦已实测兼容 `9.x`）；仅做图片/文字审核时无需安装。 |
+
+> 另注：源码编译开启 `--features asr` 时，需要 `build-essential`、`pkg-config`、`libopenblas-dev`；`web/` 控制台构建需要 Node.js `22+`。
+
+---
+
+## 3. Docker 镜像（多架构）
 
 仓库通过 `.github/workflows/docker.yml` 在原生 `linux/amd64` 与 `linux/arm64` runner 上构建多架构 manifest，并同步推送至 **GHCR**（`ghcr.io/hg-ha/nsfwrs`）和 **Docker Hub**（若配置了对应 Secret）：
 
@@ -109,7 +128,7 @@ HF_ENDPOINT=https://hf-mirror.com NSFWRS_USE_CHINA_MIRROR=1 ./scripts/download_m
 
 打 `vX.Y.Z` Tag 时会额外生成 `:X.Y.Z`、`:X.Y`、`:X.Y.Z-<variant>`、`:X.Y-<variant>` 以及每次构建的 `:sha-<7>-<variant>`。
 
-## 3. 启动方式
+## 4. 启动方式
 
 ### 单机 CPU（默认 SQLite）
 
@@ -129,7 +148,7 @@ docker compose -f deploy/docker-compose.cuda.yml up -d
 
 详见 [deploy/README.md](../../deploy/README.md) 与 [deploy/docker-compose.cluster.yml](../../deploy/docker-compose.cluster.yml)。
 
-## 4. 常用环境变量
+## 5. 常用环境变量
 
 核心变量均以 `NSFWRS_*` 命名（部分旧模型参数兼容 `NSFWARS_*` / `NSFWPY_*` 回退）：
 

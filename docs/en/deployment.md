@@ -97,7 +97,26 @@ HF_ENDPOINT=https://hf-mirror.com NSFWRS_USE_CHINA_MIRROR=1 ./scripts/download_m
 
 ---
 
-## 2. Docker Images (Multi-Arch)
+## 2. System Requirements
+
+### Docker (Recommended)
+- **`cpu` / `cpu-lite`**: Any host with Docker installed (image is based on `ubuntu:24.04` with `ffmpeg`, `curl`, and `libopenblas0` preinstalled — host glibc version does not matter).
+- **`cuda13`**: Host requires **NVIDIA Container Toolkit** and an NVIDIA driver supporting **CUDA 13.0** (image is based on `nvidia/cuda:13.0.0-base-ubuntu24.04` with `cuda-cudart-13-0`, `libcublas-13-0`, `libcurand-13-0`, `libcudnn9-cuda-13`, and ORT CUDA/TensorRT providers bundled; minimum driver metadata `>= 535`, recommended `>= 580`).
+- Data directory ownership: Containers run as non-root **`uid=10001`**. On Linux, run `chown -R 10001:10001 ./data` before mounting `./data:/data`.
+
+### Prebuilt Release Binaries
+| Platform / Asset | OS & Library Requirements |
+| --- | --- |
+| **Linux `x86_64`** (`nsfwrs-0.2.0-linux-x86_64`) | **`glibc >= 2.39`**, `libstdc++` (**`GLIBCXX >= 3.4.31`**), and `libgcc_s.so.1` (Ubuntu 24.04+ / Debian 13+; will **not** run on Ubuntu 22.04 `glibc 2.35` or CentOS 7/8 — use Docker on older distros). Built without `asr`, so `libopenblas` is not required; TLS uses `rustls`, so no OpenSSL runtime library is required. |
+| **Linux built with `--features asr`** | Additionally requires `libopenblas0` (and `libgfortran5`). |
+| **Windows `x86_64`** (`-cpu.exe` / `-gpu.exe`) | 64-bit Windows 10 `1903+` / Windows 11. `-gpu.exe` uses built-in **DirectML** (NVIDIA / AMD / Intel GPUs, no CUDA Toolkit required). |
+| **Video & Audio (bare metal, all OS)** | Requires **`ffmpeg` and `ffprobe` on `PATH`** (images ship `6.1.1`; also tested with `9.x`). Not required for image/text-only moderation. |
+
+> Building from source with `--features asr` requires `build-essential`, `pkg-config`, and `libopenblas-dev`. Building the embedded `web/` console requires Node.js `22+`.
+
+---
+
+## 3. Docker Images (Multi-Arch)
 
 GitHub Actions (`.github/workflows/docker.yml`) builds native `linux/amd64` and `linux/arm64` manifests and publishes to both **GHCR** (`ghcr.io/hg-ha/nsfwrs`) and **Docker Hub** (when configured):
 
@@ -109,7 +128,7 @@ GitHub Actions (`.github/workflows/docker.yml`) builds native `linux/amd64` and 
 
 Pushing a `vX.Y.Z` tag also publishes `:X.Y.Z`, `:X.Y`, `:X.Y.Z-<variant>`, `:X.Y-<variant>`, and every build pushes `:sha-<7>-<variant>`.
 
-## 3. Running
+## 4. Running
 
 ### Single-Node CPU (default SQLite)
 
@@ -129,7 +148,7 @@ docker compose -f deploy/docker-compose.cuda.yml up -d
 
 See [deploy/README.en.md](../../deploy/README.en.md) and [deploy/docker-compose.cluster.yml](../../deploy/docker-compose.cluster.yml).
 
-## 4. Key Environment Variables
+## 5. Key Environment Variables
 
 Variables use the `NSFWRS_*` prefix (`NSFWARS_*` / `NSFWPY_*` fallbacks remain on legacy model vars):
 

@@ -8,9 +8,9 @@ GitHub Actions (`.github/workflows/docker.yml`) builds native `linux/amd64` and 
 
 | Tag | Dockerfile | Arch | Notes |
 | --- | --- | --- | --- |
-| `cpu`, `latest` | `Dockerfile.cpu` (`ENABLE_ASR=1`) | `amd64`, `arm64` | ~593 MB (ARM64), includes OCR + QR + ASR + cluster |
-| `cpu-lite` | `Dockerfile.cpu` (`ENABLE_ASR=0`) | `amd64`, `arm64` | Lightweight CPU without ASR (for image/text/OCR nodes) |
-| `cuda13` | `Dockerfile.cuda` | `amd64`, `arm64` | ~2.84 GB (ARM64), CUDA 13.0 + TensorRT + ASR + cluster |
+| `cpu`, `latest` | `deploy/Dockerfile.cpu` (`ENABLE_ASR=1`) | `amd64`, `arm64` | ~593 MB (ARM64), includes OCR + QR + ASR + cluster |
+| `cpu-lite` | `deploy/Dockerfile.cpu` (`ENABLE_ASR=0`) | `amd64`, `arm64` | Lightweight CPU without ASR (for image/text/OCR nodes) |
+| `cuda13` | `deploy/Dockerfile.cuda` | `amd64`, `arm64` | ~2.84 GB (ARM64), CUDA 13.0 + TensorRT + ASR + cluster |
 
 Pushing a `vX.Y.Z` tag also publishes `:X.Y.Z`, `:X.Y`, `:X.Y.Z-<variant>`, `:X.Y-<variant>`, and every build pushes `:sha-<7>-<variant>`.
 
@@ -19,7 +19,7 @@ Pushing a `vX.Y.Z` tag also publishes `:X.Y.Z`, `:X.Y`, `:X.Y.Z-<variant>`, `:X.
 ### 1. Single-Node CPU (default SQLite)
 
 ```bash
-docker compose -f docker-compose.yml up -d
+docker compose -f deploy/docker-compose.yml up -d
 ```
 
 ### 2. Single-Node GPU (NVIDIA CUDA 13)
@@ -27,7 +27,7 @@ docker compose -f docker-compose.yml up -d
 Supports both `linux/amd64` and `linux/arm64` (including DGX Spark GB10):
 
 ```bash
-docker compose -f docker-compose.cuda.yml up -d
+docker compose -f deploy/docker-compose.cuda.yml up -d
 ```
 
 ### 3. Multi-Replica Cluster (PostgreSQL / MySQL + Redis + S3)

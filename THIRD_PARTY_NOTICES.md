@@ -26,5 +26,5 @@
 - **ONNX Runtime** (`microsoft/onnxruntime`) & **`ort`** (`pykeio/ort`): MIT / Apache-2.0.
 - **`rqrr`** (QR code decoder): MIT / Apache-2.0.
 - **`qwen-asr`** (pure Rust Qwen3-ASR inference): MIT.
-- **DirectML** (`core/embedded_gpu/DirectML.dll`, Windows only): MIT / Microsoft Redistributable terms.
+- **DirectML** (`crates/core/embedded_gpu/DirectML.dll`, Windows only): MIT / Microsoft Redistributable terms.
 - **FFmpeg** (invoked strictly as an external subprocess, not linked): LGPL/GPL depending on the system package build flags. Verify the build license of your installed `ffmpeg` binary if redistributing containers or appliances.

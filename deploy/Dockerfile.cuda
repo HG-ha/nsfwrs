@@ -60,12 +60,12 @@ RUN set -eux; \
 
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
-COPY core/Cargo.toml core/Cargo.toml
-COPY api/Cargo.toml api/Cargo.toml
-COPY cli/Cargo.toml cli/Cargo.toml
-COPY core/src core/src
-COPY api/src api/src
-COPY cli/src cli/src
+COPY crates/core/Cargo.toml crates/core/Cargo.toml
+COPY crates/api/Cargo.toml crates/api/Cargo.toml
+COPY crates/cli/Cargo.toml crates/cli/Cargo.toml
+COPY crates/core/src crates/core/src
+COPY crates/api/src crates/api/src
+COPY crates/cli/src crates/cli/src
 COPY --from=web-builder /web/dist web/dist
 COPY config config
 COPY LICENSE THIRD_PARTY_NOTICES.md ./

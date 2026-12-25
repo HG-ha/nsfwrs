@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use rust_embed::RustEmbed;
 
 #[derive(RustEmbed)]
-#[folder = "../web/dist"]
+#[folder = "../../web/dist"]
 struct WebAssets;
 
 fn hex_etag(bytes: &[u8]) -> String {

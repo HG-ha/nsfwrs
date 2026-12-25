@@ -1,5 +1,6 @@
 @echo off
 setlocal enabledelayedexpansion
+pushd "%~dp0.."
 echo === Building nsfwrs single-file releases ===
 
 if exist dist rmdir /s /q dist

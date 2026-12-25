@@ -9,13 +9,13 @@
 cd web && npm ci && npm run build && cd ..
 
 # 2. Build Rust server/CLI (Linux CPU, external ORT dylib)
-ORT_DYLIB_PATH=/path/to/libonnxruntime.so ./build.sh
+ORT_DYLIB_PATH=/path/to/libonnxruntime.so ./scripts/build.sh
 
 # DGX Spark / ARM64 CUDA 13
 ORT_DYLIB_PATH=/path/to/libonnxruntime.so ./scripts/build_spark_arm64.sh cuda
 ```
 
-- Windows single-file builds: `build.bat` → `dist\cpu\nsfwrs-cpu.exe`, `dist\gpu\nsfwrs-gpu.exe`.
+- Windows single-file builds: `scripts\build.bat` → `dist\cpu\nsfwrs-cpu.exe`, `dist\gpu\nsfwrs-gpu.exe`.
 - Optional Cargo features: `cpu`, `cuda`, `tensorrt`, `directml`, `coreml`, `openvino`, `asr`, `cluster`, `embed-ort`.
 
 ## Exporting Modern Vision Models (Offline)

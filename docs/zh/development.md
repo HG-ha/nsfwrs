@@ -9,13 +9,13 @@
 cd web && npm ci && npm run build && cd ..
 
 # 2. 构建 Rust 服务/CLI（Linux CPU，外部 ONNX Runtime 动态库）
-ORT_DYLIB_PATH=/path/to/libonnxruntime.so ./build.sh
+ORT_DYLIB_PATH=/path/to/libonnxruntime.so ./scripts/build.sh
 
 # DGX Spark / ARM64 CUDA 13
 ORT_DYLIB_PATH=/path/to/libonnxruntime.so ./scripts/build_spark_arm64.sh cuda
 ```
 
-- Windows 单文件构建：`build.bat` → `dist\cpu\nsfwrs-cpu.exe`、`dist\gpu\nsfwrs-gpu.exe`。
+- Windows 单文件构建：`scripts\build.bat` → `dist\cpu\nsfwrs-cpu.exe`、`dist\gpu\nsfwrs-gpu.exe`。
 - 可选 Cargo 特性：`cpu`、`cuda`、`tensorrt`、`directml`、`coreml`、`openvino`、`asr`、`cluster`、`embed-ort`。
 
 ## 离线导出视觉模型

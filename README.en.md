@@ -44,10 +44,10 @@ Embedded zero-CDN React 19 console (`GET /ui`, UI currently in Simplified Chines
 
 ```bash
 # Single-node CPU (mount models, data, and config)
-docker compose -f docker-compose.yml up -d
+docker compose -f deploy/docker-compose.yml up -d
 
 # Single-node GPU (NVIDIA CUDA 13, amd64 / arm64)
-docker compose -f docker-compose.cuda.yml up -d
+docker compose -f deploy/docker-compose.cuda.yml up -d
 
 # CLI usage
 nsfwrs image.jpg

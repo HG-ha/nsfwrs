@@ -44,10 +44,10 @@
 
 ```bash
 # 单机 CPU（外部挂载模型、数据与配置目录）
-docker compose -f docker-compose.yml up -d
+docker compose -f deploy/docker-compose.yml up -d
 
 # 单机 GPU（NVIDIA CUDA 13，支持 amd64 / arm64）
-docker compose -f docker-compose.cuda.yml up -d
+docker compose -f deploy/docker-compose.cuda.yml up -d
 
 # CLI 直接检测
 nsfwrs image.jpg

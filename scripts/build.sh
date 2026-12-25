@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 ORT_VERSION="${ORT_VERSION:-1.20.1}"
@@ -33,7 +33,7 @@ if [[ -n "${ORT_DYLIB_PATH:-}" ]]; then
   exit 0
 fi
 
-EMBED_CPU="$ROOT/core/embedded_cpu"
+EMBED_CPU="$ROOT/crates/core/embedded_cpu"
 echo "=== Building nsfwrs Linux (${ORT_ARCH}) CPU release ==="
 
 if [[ ! -f "$EMBED_CPU/libonnxruntime.so" ]]; then

@@ -1,8 +1,8 @@
 services:
   nsfwrs:
     build:
-      context: .
-      dockerfile: Dockerfile.cuda
+      context: ..
+      dockerfile: deploy/Dockerfile.cuda
     image: nsfwrs:cuda13
     container_name: nsfwrs-cuda
     restart: unless-stopped

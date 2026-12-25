@@ -3,8 +3,8 @@
 services:
   nsfwrs:
     build:
-      context: .
-      dockerfile: Dockerfile.cpu
+      context: ..
+      dockerfile: deploy/Dockerfile.cpu
       args:
         ENABLE_ASR: "${ENABLE_ASR:-1}"
     image: ${NSFWRS_IMAGE:-nsfwrs:cpu}
@@ -13,9 +13,9 @@ services:
     ports:
       - "${NSFWRS_PORT:-18080}:18080"
     volumes:
-      - ${NSFWRS_MODELS_DIR:-./models}:/models:ro
-      - ${NSFWRS_DATA_DIR:-./data}:/data
-      - ${NSFWRS_CONFIG_DIR:-./config}:/config
+      - ${NSFWRS_MODELS_DIR:-../models}:/models:ro
+      - ${NSFWRS_DATA_DIR:-../data}:/data
+      - ${NSFWRS_CONFIG_DIR:-../config}:/config
     environment:
       NSFWRS_OFFLINE: "${NSFWRS_OFFLINE:-1}"
       NSFWRS_VERIFY_SHA256: "1"

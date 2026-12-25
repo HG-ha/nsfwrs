@@ -8,9 +8,9 @@
 
 | 标签 | Dockerfile | 架构 | 说明 |
 | --- | --- | --- | --- |
-| `cpu`、`latest` | `Dockerfile.cpu`（`ENABLE_ASR=1`） | `amd64`、`arm64` | 约 `593 MB`（ARM64），含 OCR + QR + ASR + cluster |
-| `cpu-lite` | `Dockerfile.cpu`（`ENABLE_ASR=0`） | `amd64`、`arm64` | 精简 CPU 版，不含 ASR（适合纯图文/OCR 节点） |
-| `cuda13` | `Dockerfile.cuda` | `amd64`、`arm64` | 约 `2.84 GB`（ARM64），CUDA 13.0 + TensorRT + ASR + cluster |
+| `cpu`、`latest` | `deploy/Dockerfile.cpu`（`ENABLE_ASR=1`） | `amd64`、`arm64` | 约 `593 MB`（ARM64），含 OCR + QR + ASR + cluster |
+| `cpu-lite` | `deploy/Dockerfile.cpu`（`ENABLE_ASR=0`） | `amd64`、`arm64` | 精简 CPU 版，不含 ASR（适合纯图文/OCR 节点） |
+| `cuda13` | `deploy/Dockerfile.cuda` | `amd64`、`arm64` | 约 `2.84 GB`（ARM64），CUDA 13.0 + TensorRT + ASR + cluster |
 
 打 `vX.Y.Z` Tag 时会额外生成 `:X.Y.Z`、`:X.Y`、`:X.Y.Z-<variant>`、`:X.Y-<variant>` 以及每次构建的 `:sha-<7>-<variant>`。
 
@@ -19,7 +19,7 @@
 ### 1. 单机 CPU（默认 SQLite）
 
 ```bash
-docker compose -f docker-compose.yml up -d
+docker compose -f deploy/docker-compose.yml up -d
 ```
 
 ### 2. 单机 GPU（NVIDIA CUDA 13）
@@ -27,7 +27,7 @@ docker compose -f docker-compose.yml up -d
 支持 `linux/amd64` 与 `linux/arm64`（如 DGX Spark GB10）：
 
 ```bash
-docker compose -f docker-compose.cuda.yml up -d
+docker compose -f deploy/docker-compose.cuda.yml up -d
 ```
 
 ### 3. 多副本集群（PostgreSQL / MySQL + Redis + S3）

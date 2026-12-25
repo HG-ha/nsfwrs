@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
 members = [
-    "core",
-    "cli",
-    "api",
+    "crates/core",
+    "crates/cli",
+    "crates/api",
 ]
 
 [workspace.package]
@@ -12,7 +12,7 @@ edition = "2021"
 license = "MIT"
 
 [workspace.dependencies]
-nsfwrs = { path = "core", default-features = false }
+nsfwrs = { path = "crates/core", default-features = false }
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "ndarray"] }
 ndarray = "0.17"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff"] }

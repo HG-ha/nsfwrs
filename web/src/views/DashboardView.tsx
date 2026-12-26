@@ -166,6 +166,8 @@ export function DashboardView() {
     ["L2 语义复判", h?.l2_enabled ? h.l2_model || "已启用" : "未启用", h?.l2_enabled ? "ON" : "OFF", Boolean(h?.l2_enabled)],
     ["OCR / 二维码", h?.ocr_ready ? "PP-OCRv5 + rqrr" : "未加载", h?.ocr_enabled ? "ON" : "OFF", Boolean(h?.ocr_enabled && h?.ocr_ready)],
     ["音频 ASR", h?.asr_ready ? `Qwen3-0.6B · ${h.asr_threads || 0}T` : "未加载", h?.asr_enabled ? "ON" : "OFF", Boolean(h?.asr_enabled && h?.asr_ready)],
+    ["语义护栏", h?.guard_ready ? `YuFeng-0.6B · ${(h.guard_device || "—").toUpperCase()}` : "未加载", h?.guard_enabled ? "ON" : "OFF", Boolean(h?.guard_enabled && h?.guard_ready)],
+    ["提示词注入", h?.injection_ready ? `PI-CJK · ${(h.injection_device || "cpu").toUpperCase()}` : "未加载", h?.injection_enabled ? "ON" : "OFF", Boolean(h?.injection_enabled && h?.injection_ready)],
     ["证据存储", `${h?.evidence_backend || "local"} · ${fmtNum(stats?.evidence_count ?? 0)} 条`, h?.offline ? "OFFLINE" : "ONLINE", true],
     ["规则与缓存", `策略 ${h?.profiles_count ?? 0} · 词库 ${h?.wordlists_count ?? 0}`, `黑${stats?.blacklist_count ?? 0}/白${stats?.whitelist_count ?? 0}`, true],
   ];

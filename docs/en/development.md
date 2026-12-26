@@ -25,6 +25,22 @@ python3 scripts/export_models.py --models marqo freepik --out-dir model/
 nsfwrs --offline -t freepik --model model/freepik-nsfw-448.onnx --v2 photo.jpg
 ```
 
+## Exporting YuFeng Guard ONNX (`risk_logsumexp`)
+
+[scripts/export_yufeng_onnx.py](../../scripts/export_yufeng_onnx.py) exports `Alibaba-AAIG/YuFeng-XGuard-Reason-0.6B` as a single-forward ONNX graph with an explicit 4D causal+padding mask (avoiding `transformers` `_vmap` export failures). Output shape is `[1, 30]` (29 risk logits + full-vocab `logsumexp`, `120 B` FP32). `guard_meta.json` (with SHA-256 digests) is only written after PyTorch-vs-ORT parity checks pass:
+
+```bash
+python3 scripts/export_yufeng_onnx.py \
+  --hf-repo Alibaba-AAIG/YuFeng-XGuard-Reason-0.6B \
+  --revision <commit-sha> \
+  --license Apache-2.0 \
+  --dtype fp16 \
+  --out-dir models/guard/yufeng-xguard-0.6b-onnx
+```
+
+- Pass `--model-dir /path/to/yufeng-0.6b` to export from locally cached weights without downloading.
+- The Rust server strictly requires `output_mode: "risk_logsumexp"` (legacy full-vocabulary logits exports are rejected).
+
 ## Verification
 
 ```bash

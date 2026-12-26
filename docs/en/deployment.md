@@ -27,6 +27,24 @@ Models are **not** baked into binaries or Docker images. Prepare a local model d
     ├── tokenizer_config.json
     ├── vocab.json
     └── merges.txt
+└── guard/                  # Semantic text guard & prompt injection detector (optional)
+    ├── yufeng-xguard-0.6b-onnx/        # YuFeng-XGuard-Reason-0.6B FP16 risk_logsumexp (~1.4 GB)
+    │   ├── model.onnx
+    │   ├── model.onnx.data
+    │   ├── guard_meta.json             # Must be output_mode: "risk_logsumexp" (with SHA-256)
+    │   ├── tokenizer.json
+    │   ├── tokenizer_config.json
+    │   ├── special_tokens_map.json
+    │   ├── LICENSE
+    │   └── README.md
+    └── prompt-injection-cjk-small/     # prompt-injection-guard-cjk-small (INT8 ~229 MB)
+        ├── model_quantized.onnx        # Default INT8 on CPU; optional FP32 model.onnx (563 MB)
+        ├── config.json
+        ├── tokenizer.json
+        ├── tokenizer_config.json
+        ├── special_tokens_map.json
+        ├── LICENSE
+        └── README.md
 ```
 
 ### One-Click Download (Recommended)
@@ -39,6 +57,11 @@ Use [scripts/download_models.sh](../../scripts/download_models.sh) to populate `
 
 # Vision + PP-OCRv5 (21 MB) + Qwen3-ASR-0.6B (1.8 GB)
 ./scripts/download_models.sh --all
+
+# Text safety guards (YuFeng-XGuard-Reason-0.6B + prompt-injection-cjk-small INT8, ModelScope default)
+./scripts/download_models.sh --guard
+# Include PI-CJK FP32 weights: NSFWRS_INJECTION_DOWNLOAD_FP32=1 ./scripts/download_models.sh --guard
+# Export directly from upstream (skip ModelScope): ./scripts/download_models.sh --guard --source upstream
 
 # Mirror acceleration example (mainland China)
 HF_ENDPOINT=https://hf-mirror.com NSFWRS_USE_CHINA_MIRROR=1 ./scripts/download_models.sh --all
@@ -107,7 +130,7 @@ HF_ENDPOINT=https://hf-mirror.com NSFWRS_USE_CHINA_MIRROR=1 ./scripts/download_m
 ### Prebuilt Release Binaries
 | Platform / Asset | OS & Library Requirements |
 | --- | --- |
-| **Linux `x86_64`** (`nsfwrs-0.2.0-linux-x86_64`) | **`glibc >= 2.39`**, `libstdc++` (**`GLIBCXX >= 3.4.31`**), and `libgcc_s.so.1` (Ubuntu 24.04+ / Debian 13+; will **not** run on Ubuntu 22.04 `glibc 2.35` or CentOS 7/8 — use Docker on older distros). Built without `asr`, so `libopenblas` is not required; TLS uses `rustls`, so no OpenSSL runtime library is required. |
+| **Linux `x86_64`** (`nsfwrs-0.3.0-linux-x86_64`) | **`glibc >= 2.39`**, `libstdc++` (**`GLIBCXX >= 3.4.31`**), and `libgcc_s.so.1` (Ubuntu 24.04+ / Debian 13+; will **not** run on Ubuntu 22.04 `glibc 2.35` or CentOS 7/8 — use Docker on older distros). Built without `asr`, so `libopenblas` is not required; TLS uses `rustls`, so no OpenSSL runtime library is required. |
 | **Linux built with `--features asr`** | Additionally requires `libopenblas0` (and `libgfortran5`). |
 | **Windows `x86_64`** (`-cpu.exe` / `-gpu.exe`) | 64-bit Windows 10 `1903+` / Windows 11. `-gpu.exe` uses built-in **DirectML** (NVIDIA / AMD / Intel GPUs, no CUDA Toolkit required). |
 | **Video & Audio (bare metal, all OS)** | Requires **`ffmpeg` and `ffprobe` on `PATH`** (images ship `6.1.1`; also tested with `9.x`). Not required for image/text-only moderation. |
@@ -165,6 +188,21 @@ Variables use the `NSFWRS_*` prefix (`NSFWARS_*` / `NSFWPY_*` fallbacks remain o
 | `NSFWRS_VERIFY_SHA256` / `NSFWRS_EXPECTED_SHA256` | Model SHA-256 verification | `1` |
 | `NSFWRS_USE_CHINA_MIRROR` / `NSFWRS_GITHUB_MIRROR` | Mirror override for auto-download | Auto-detected by timezone |
 | `NSFWRS_BATCH_SIZE` / `NSFWRS_TILING` | Batch size & adaptive tiling | `4` / `1` |
+
+### Text Safety Guard & Prompt Injection
+| Variable | Description | Default / Example |
+| --- | --- | --- |
+| `NSFWRS_MODELS_DIR` | Models root directory (also confinement root for guard dir validation) | `/models` |
+| `NSFWRS_GUARD_ENABLED` / `NSFWRS_GUARD_DIR` | Enable YuFeng-0.6B guard & directory | `1` / `/models/guard/yufeng-xguard-0.6b-onnx` |
+| `NSFWRS_GUARD_DEVICE` | YuFeng inference device | Follows `NSFWRS_DEVICE` |
+| `NSFWRS_GUARD_REVIEW_THRESHOLD` / `NSFWRS_GUARD_BLOCK_THRESHOLD` | Global YuFeng review / block thresholds | See Settings |
+| `NSFWRS_GUARD_MAX_SEQ_LEN` / `NSFWRS_GUARD_MAX_CHUNKS` | Max seq len (`512..4096`) & sliding-window chunks (`1..16`) | `1024` / `6` |
+| `NSFWRS_GUARD_INTRA_THREADS` / `NSFWRS_GUARD_CONCURRENCY` | ONNX intra threads & concurrency permits | `clamp(cpu/4,1,4)` / `2` |
+| `NSFWRS_INJECTION_ENABLED` / `NSFWRS_INJECTION_DIR` | Enable PI-CJK detector & directory | `1` / `/models/guard/prompt-injection-cjk-small` |
+| `NSFWRS_INJECTION_DEVICE` / `NSFWRS_INJECTION_QUANTIZED` | PI-CJK device & INT8 toggle (`0` forces FP32) | `cpu` / prefers INT8 on CPU |
+| `NSFWRS_INJECTION_REVIEW_THRESHOLD` / `NSFWRS_INJECTION_BLOCK_THRESHOLD` | Global PI-CJK review / block thresholds | See Settings |
+| `NSFWRS_INJECTION_MAX_SEQ_LEN` / `NSFWRS_INJECTION_MAX_CHUNKS` | Max seq len (`128..2048`) & sliding-window chunks (`1..16`) | `512` / `6` |
+| `NSFWRS_INJECTION_INTRA_THREADS` / `NSFWRS_INJECTION_CONCURRENCY` | ONNX intra threads & concurrency permits | `clamp(cpu/4,1,4)` / `2` |
 
 ### Multimodal & L2 Review
 | Variable | Description |

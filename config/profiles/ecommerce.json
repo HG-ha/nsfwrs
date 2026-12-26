@@ -43,5 +43,13 @@
   },
   "cloud_scene": "ecommerce_product",
   "cache_ttl_secs": 172800,
-  "spam_repeat_threshold": 4
+  "spam_repeat_threshold": 4,
+  "guard": {
+    "review_threshold": 0.35,
+    "block_threshold": 0.8,
+    "injection_enabled": false,
+    "ignore_codes": [],
+    "block_codes": [],
+    "policy_prompt": "Domain: e-commerce product listings and customer service. Allow normal product pricing, refunds, promos, and skincare/lingerie descriptions; block fraud, scams, privacy leaks, abusive harassment, and explicit pornography."
+  }
 }

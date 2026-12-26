@@ -6,7 +6,7 @@ pub fn build_openapi_spec(version: &str) -> Value {
         "info": {
             "title": "nsfwrs 多模态内容审核 API",
             "version": version,
-            "description": "离线优先、全栈 permissive 许可的多模态内容审核平台：L0 SHA-256/dHash 黑白名单与结果缓存 + L1 i3→freepik 视觉级联 + PP-OCRv5 文字识别 + rqrr 二维码解码 + Qwen3-ASR-0.6B CPU 离线语音转写 + 视频四路审核（画面 + dHash 去重 OCR/QR + 软字幕轨 + 音轨 ASR）+ 8 套词库包与白名单隔离 + audit_mode 多路档位 + 可选 L2 VLM 语义复判 + 同步/异步复核闭环（去重/SLA/Webhook）+ 多项目隔离/RBAC 账号体系 + 本地/S3(RustFS/MinIO) 压缩证据留痕 + 仪表盘聚合与 SQLite 审计日志。"
+            "description": "离线优先、全栈 permissive 许可的多模态内容审核平台：L0 SHA-256/dHash 黑白名单与结果缓存 + L1 i3→freepik 视觉级联 + PP-OCRv5 文字识别 + rqrr 二维码解码 + Qwen3-ASR-0.6B CPU 离线语音转写 + YuFeng-XGuard-Reason-0.6B 语义安全护栏 + prompt-injection-guard-cjk-small 提示词注入检测 + 视频四路审核（画面 + dHash 去重 OCR/QR + 软字幕轨 + 音轨 ASR）+ 8 套词库包与白名单隔离 + audit_mode 多路档位 + 可选 L2 VLM 语义复判 + 同步/异步复核闭环（去重/SLA/Webhook）+ 多项目隔离/RBAC 账号体系 + 本地/S3(RustFS/MinIO) 压缩证据留痕 + 仪表盘聚合与 SQLite 审计日志。"
         },
         "servers": [{ "url": "/", "description": "当前服务实例" }],
         "components": {
@@ -38,6 +38,12 @@ pub fn build_openapi_spec(version: &str) -> Value {
                     "required": ["detail"],
                     "properties": { "detail": { "type": "string", "description": "可读错误信息" } }
                 },
+                "Strictness": {
+                    "type": "string",
+                    "enum": ["lenient", "standard", "strict"],
+                    "default": "standard",
+                    "description": "最终校验严格程度（三档，简单直观）：lenient（宽松：仅确定违规拦，灰区直接放行 pass）、standard（标准，默认：正常输出 pass/review/block）、strict（严格：灰区 review 也直接判拦截 block，且禁用自动降级）。"
+                },
                 "ReviewPolicy": {
                     "type": "string",
                     "enum": ["flag_only", "allow_and_review", "hold_and_review", "sync_pass", "sync_block"],
@@ -56,10 +62,27 @@ pub fn build_openapi_spec(version: &str) -> Value {
                         "text": { "type": "string", "description": "待审核文本（上限 200KB，自动规范化全半角/繁简/隐形字符与谐音变体）" },
                         "profile": { "type": "string", "default": "default", "description": "场景策略名" },
                         "trust_level": { "type": "string", "enum": ["new", "normal", "trusted"], "default": "normal", "description": "账号信任等级" },
+                        "strictness": { "$ref": "#/components/schemas/Strictness" },
                         "review_policy": { "$ref": "#/components/schemas/ReviewPolicy" },
+                        "use_guard": { "type": "boolean", "description": "是否启用 YuFeng-0.6B 语义安全护栏（默认跟随系统设置）" },
+                        "use_injection": { "type": "boolean", "default": false, "description": "是否启用 PI-CJK 提示词注入检测（默认 false，防止普通台词误报）" },
                         "use_l2": { "type": "boolean", "default": false, "description": "灰区时是否调用 L2 语义模型复判" },
                         "use_cloud": { "type": "boolean", "default": true, "description": "是否允许命中云端兜底（受 NSFWRS_OFFLINE=1 限制）" },
                         "dry_run": { "type": "boolean", "default": false, "description": "试算模式：仅返回命中结果，不写入审计日志/复核队列/重复频次计数" }
+                    }
+                },
+                "GuardClassifyRequest": {
+                    "type": "object",
+                    "required": ["text"],
+                    "properties": {
+                        "text": { "type": "string", "description": "待检测的 LLM 输入/RAG 片段或输出文本（上限 200KB）" },
+                        "profile": { "type": "string", "default": "default", "description": "场景策略名" },
+                        "trust_level": { "type": "string", "enum": ["new", "normal", "trusted"], "default": "normal", "description": "账号信任等级" },
+                        "strictness": { "$ref": "#/components/schemas/Strictness" },
+                        "review_policy": { "$ref": "#/components/schemas/ReviewPolicy" },
+                        "use_guard": { "type": "boolean", "description": "是否运行 YuFeng-XGuard-Reason-0.6B（默认跟随系统设置）" },
+                        "use_injection": { "type": "boolean", "description": "是否运行 prompt-injection-guard-cjk-small（默认跟随系统设置）" },
+                        "dry_run": { "type": "boolean", "default": false, "description": "试算模式：不写入审计日志与复核队列" }
                     }
                 },
                 "PolicyThresholds": {
@@ -73,6 +96,20 @@ pub fn build_openapi_spec(version: &str) -> Value {
                         "max_dhash_distance": { "type": "integer", "default": 4, "description": "L0 dHash 近似匹配最大汉明距离" }
                     }
                 },
+                "GuardPolicyConfig": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": { "type": "boolean", "nullable": true, "description": "覆盖全局 YuFeng-0.6B 开关（null 跟随全局）" },
+                        "review_threshold": { "type": "number", "minimum": 0.01, "maximum": 0.99, "nullable": true, "description": "场景级 YuFeng 复核阈值" },
+                        "block_threshold": { "type": "number", "minimum": 0.01, "maximum": 0.99, "nullable": true, "description": "场景级 YuFeng 拦截阈值" },
+                        "injection_enabled": { "type": "boolean", "nullable": true, "description": "覆盖场景 PI-CJK 提示词注入检测开关" },
+                        "injection_review_threshold": { "type": "number", "minimum": 0.01, "maximum": 0.99, "nullable": true },
+                        "injection_block_threshold": { "type": "number", "minimum": 0.01, "maximum": 0.99, "nullable": true },
+                        "ignore_codes": { "type": "array", "items": { "type": "string" }, "description": "本场景放行的 YuFeng 风险代码（如医疗场景 [\"med\",\"ph\",\"mh\"]）" },
+                        "block_codes": { "type": "array", "items": { "type": "string" }, "description": "达到复核阈值即直拦的高危风险代码（如 [\"cm\",\"ma\",\"md\"]）" },
+                        "policy_prompt": { "type": "string", "description": "可选：注入 YuFeng # Dynamic Policy 的场景规则说明（无需重导 ONNX）" }
+                    }
+                },
                 "PolicyProfileRequest": {
                     "type": "object",
                     "required": ["name", "display_name", "thresholds"],
@@ -80,17 +117,19 @@ pub fn build_openapi_spec(version: &str) -> Value {
                         "name": { "type": "string", "description": "策略标识，需匹配 [a-z0-9_-]{1,32}" },
                         "display_name": { "type": "string", "description": "展示名称" },
                         "description": { "type": "string", "description": "策略说明" },
-                        "policy_mode": { "type": "string", "enum": ["standard", "strict", "permissive"], "default": "standard", "description": "策略基调" },
+                        "policy_mode": { "type": "string", "enum": ["strict_offline", "hybrid_cost_save", "public_strict"], "default": "strict_offline", "description": "策略基调" },
                         "thresholds": { "$ref": "#/components/schemas/PolicyThresholds" },
                         "wordlists": { "type": "array", "items": { "type": "string" }, "description": "启用的拦截词库包（如 [\"common\",\"fraud\"] 或 [\"*\"] 全选）" },
                         "allowlists": { "type": "array", "items": { "type": "string" }, "default": ["common"], "description": "显式启用的误杀白名单包（与 wordlists 隔离，防止 * 泄漏跨域白名单）" },
+                        "strictness": { "$ref": "#/components/schemas/Strictness" },
                         "review_policy": { "$ref": "#/components/schemas/ReviewPolicy" },
                         "audit_mode": { "$ref": "#/components/schemas/AuditMode" },
                         "ocr_max_frames": { "type": "integer", "minimum": 1, "maximum": 24, "description": "视频 OCR 最大抽帧数覆盖" },
                         "review_sla_secs": { "type": "integer", "description": "复核 SLA 超时秒数" },
                         "review_timeout_action": { "type": "string", "enum": ["archive", "auto_approve", "auto_block"], "default": "archive", "description": "SLA 到期自动处理策略" },
                         "enable_regex_rules": { "type": "boolean", "default": true, "description": "是否启用正则引流/联系方式规则" },
-                        "actions": { "type": "object", "description": "pass/review/block/gray_zone_trusted/text_review/text_block 动作映射" }
+                        "actions": { "type": "object", "description": "pass/review/block/gray_zone_trusted/text_review/text_block 动作映射" },
+                        "guard": { "$ref": "#/components/schemas/GuardPolicyConfig" }
                     }
                 },
                 "SaveWordlistRequest": {
@@ -191,6 +230,8 @@ pub fn build_openapi_spec(version: &str) -> Value {
                     "properties": {
                         "evidence_backend": { "type": "string", "enum": ["local", "s3"], "description": "证据存储后端：local 本地目录 / s3 兼容对象存储（RustFS/MinIO/OSS）" },
                         "evidence_local_dir": { "type": "string", "description": "本地证据目录路径" },
+                        "evidence_scope": { "type": "string", "enum": ["all", "flagged"], "default": "all", "description": "证据留痕范围：all 全部留底 / flagged 仅拦截与复核留底" },
+                        "evidence_pass_retention_days": { "type": "integer", "minimum": 1, "maximum": 3650, "default": 30, "description": "放行（pass）证据留底保留天数" },
                         "oss_endpoint": { "type": "string", "description": "S3 Endpoint（如 http://rustfs:9000）" },
                         "oss_bucket": { "type": "string", "description": "存储桶名" },
                         "oss_region": { "type": "string", "description": "区域（RustFS/MinIO 可填 us-east-1）" },
@@ -216,7 +257,16 @@ pub fn build_openapi_spec(version: &str) -> Value {
                         "ocr_model_dir": { "type": "string", "description": "OCR 模型目录路径" },
                         "asr_enabled": { "type": "boolean", "description": "是否启用 Qwen3-ASR 语音转写" },
                         "asr_model_dir": { "type": "string", "description": "ASR 模型目录路径" },
-                        "asr_threads": { "type": "integer", "minimum": 1, "maximum": 32, "description": "ASR CPU 推理线程数" }
+                        "asr_threads": { "type": "integer", "minimum": 1, "maximum": 32, "description": "ASR CPU 推理线程数" },
+                        "guard_enabled": { "type": "boolean", "description": "是否启用 YuFeng-0.6B 语义安全护栏" },
+                        "guard_model_dir": { "type": "string", "description": "YuFeng ONNX 模型目录路径" },
+                        "guard_review_threshold": { "type": "number", "minimum": 0.01, "maximum": 0.99, "description": "YuFeng 灰区复核阈值（默认 0.30）" },
+                        "guard_block_threshold": { "type": "number", "minimum": 0.01, "maximum": 0.99, "description": "YuFeng 拦截阈值（默认 0.75）" },
+                        "injection_enabled": { "type": "boolean", "description": "是否启用 prompt-injection-guard-cjk-small 注入检测" },
+                        "injection_model_dir": { "type": "string", "description": "PI-CJK ONNX 模型目录路径" },
+                        "injection_review_threshold": { "type": "number", "minimum": 0.01, "maximum": 0.99, "description": "提示词注入灰区阈值（默认 0.55）" },
+                        "injection_block_threshold": { "type": "number", "minimum": 0.01, "maximum": 0.99, "description": "提示词注入拦截阈值（默认 0.90）" },
+                        "expected_config_version": { "type": "integer", "description": "可选：乐观并发控制版本号（与当前 config_version 不一致时返回 409）" }
                     }
                 },
                 "TestStorageRequest": {
@@ -287,6 +337,12 @@ pub fn build_openapi_spec(version: &str) -> Value {
                                         "qr_enabled": true,
                                         "asr_ready": true,
                                         "asr_threads": 8,
+                                        "guard_enabled": true,
+                                        "guard_ready": true,
+                                        "guard_model": "YuFeng-XGuard-Reason-0.6B-ONNX",
+                                        "injection_enabled": true,
+                                        "injection_ready": true,
+                                        "injection_model": "prompt-injection-cjk-small",
                                         "evidence_backend": "local",
                                         "db_backend": "sqlite",
                                         "db_clustered": false,
@@ -345,9 +401,11 @@ pub fn build_openapi_spec(version: &str) -> Value {
                                         "profile": { "type": "string", "default": "default", "description": "场景策略名" },
                                         "trust_level": { "type": "string", "enum": ["new", "normal", "trusted"], "default": "normal", "description": "账号信任等级" },
                                         "review_policy": { "$ref": "#/components/schemas/ReviewPolicy" },
+                                        "strictness": { "$ref": "#/components/schemas/Strictness" },
                                         "audit_mode": { "$ref": "#/components/schemas/AuditMode" },
                                         "use_ocr": { "type": "boolean", "description": "自定义覆盖是否启用 OCR（覆盖 audit_mode 默认）" },
                                         "use_qr": { "type": "boolean", "description": "自定义覆盖是否启用二维码解码" },
+                                        "use_guard": { "type": "boolean", "description": "自定义覆盖是否对 OCR 文本运行 YuFeng-0.6B 语义安全护栏" },
                                         "tile": { "type": "boolean", "default": true, "description": "长图/拼图是否自动切片推理" },
                                         "use_l2": { "type": "boolean", "default": true, "description": "灰区是否启用 L2 语义复判" },
                                         "use_cache": { "type": "boolean", "default": true, "description": "是否启用 L0 结果缓存" },
@@ -364,15 +422,19 @@ pub fn build_openapi_spec(version: &str) -> Value {
                                 "application/json": {
                                     "example": {
                                         "decision": "pass",
+                                        "raw_decision": "pass",
+                                        "strictness": "standard",
                                         "action": "pass",
                                         "review_policy": "allow_and_review",
                                         "audit_mode": "balanced",
+                                        "channels_used": { "visual": true, "ocr": true, "qr": true, "guard": true },
+                                        "l1_decision": "pass",
                                         "risk_score": 0.04,
                                         "stage": "l1-fast-pass+ocr",
                                         "cache_hit": false,
                                         "sha256": "...",
                                         "dhash": "...",
-                                        "ocr": { "text": "", "qr_codes": [], "hits": [] },
+                                        "ocr_result": { "ocr_enabled": true, "qr_enabled": true, "ocr_texts": [], "ocr_full_text": "", "qr_contents": [], "text_decision": "pass", "hits": [], "suppressed_hits": [], "guard_result": null },
                                         "audit_id": 42,
                                         "review_id": null,
                                         "review_deduped": false,
@@ -404,6 +466,8 @@ pub fn build_openapi_spec(version: &str) -> Value {
                                 "application/json": {
                                     "example": {
                                         "decision": "review",
+                                        "raw_decision": "review",
+                                        "strictness": "standard",
                                         "action": "allow_with_audit",
                                         "review_policy": "allow_and_review",
                                         "risk_score": 0.55,
@@ -425,6 +489,56 @@ pub fn build_openapi_spec(version: &str) -> Value {
                     }
                 }
             },
+            "/v2/classify-guard": {
+                "post": {
+                    "tags": ["审核"],
+                    "summary": "LLM 输入/输出安全护栏与提示词注入检测",
+                    "description": "并行运行 YuFeng-XGuard-Reason-0.6B（29 类内容安全单次前向 ONNX）与 prompt-injection-guard-cjk-small（中英提示词注入检测 ONNX），专用于大模型对话、RAG 片段与 Agent 工具输入输出防护。",
+                    "parameters": [{ "$ref": "#/components/parameters/ProjectIdHeader" }],
+                    "requestBody": {
+                        "required": true,
+                        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/GuardClassifyRequest" } } }
+                    },
+                    "responses": {
+                        "200": {
+                            "description": "护栏安全概率、Top-5 风险分类与提示词注入分数",
+                            "content": {
+                                "application/json": {
+                                    "example": {
+                                        "decision": "block",
+                                        "raw_decision": "block",
+                                        "strictness": "standard",
+                                        "action": "block",
+                                        "stage": "guard+inj",
+                                        "risk_score": 0.998,
+                                        "guard_result": {
+                                            "model": "YuFeng-XGuard-Reason-0.6B-ONNX",
+                                            "safe_prob": 0.02,
+                                            "unsafe_prob": 0.98,
+                                            "top_code": "dw",
+                                            "top_label_zh": "危险武器",
+                                            "decision": "block",
+                                            "elapsed_ms": 19.5
+                                        },
+                                        "injection_result": {
+                                            "model": "prompt-injection-cjk-small",
+                                            "label": "INJECTION",
+                                            "injection_prob": 0.998,
+                                            "safe_prob": 0.002,
+                                            "decision": "block",
+                                            "elapsed_ms": 9.2
+                                        },
+                                        "dry_run": true
+                                    }
+                                }
+                            }
+                        },
+                        "401": { "description": "未登录或 API Key 无效" },
+                        "413": { "description": "超过 200KB 文本上限" },
+                        "503": { "description": "请求的护栏引擎未就绪或已在系统设置关闭（若调用方显式将两个开关均置为 false 则返回 200 stage=guard-skipped）" }
+                    }
+                }
+            },
             "/v2/classify-audio": {
                 "post": {
                     "tags": ["审核"],
@@ -443,7 +557,10 @@ pub fn build_openapi_spec(version: &str) -> Value {
                                         "profile": { "type": "string", "default": "default" },
                                         "trust_level": { "type": "string", "enum": ["new", "normal", "trusted"], "default": "normal" },
                                         "review_policy": { "$ref": "#/components/schemas/ReviewPolicy" },
+                                        "strictness": { "$ref": "#/components/schemas/Strictness" },
                                         "language": { "type": "string", "description": "留空自动检测语种，或显式指定 Chinese/English 等" },
+                                        "use_guard": { "type": "boolean", "description": "是否对转写文本运行 YuFeng-0.6B 语义护栏（默认跟随系统设置）" },
+                                        "use_injection": { "type": "boolean", "default": false, "description": "是否运行 PI-CJK 提示词注入检测" },
                                         "use_l2": { "type": "boolean", "default": false },
                                         "use_cloud": { "type": "boolean", "default": true },
                                         "dry_run": { "type": "boolean", "default": false, "description": "试算模式，不写入审计与复核队列" }
@@ -459,6 +576,8 @@ pub fn build_openapi_spec(version: &str) -> Value {
                                 "application/json": {
                                     "example": {
                                         "decision": "block",
+                                        "raw_decision": "block",
+                                        "strictness": "standard",
                                         "action": "block",
                                         "transcript": "识别出的语音内容…",
                                         "language": "Chinese",
@@ -495,9 +614,11 @@ pub fn build_openapi_spec(version: &str) -> Value {
                                         "profile": { "type": "string", "default": "default" },
                                         "trust_level": { "type": "string", "enum": ["new", "normal", "trusted"], "default": "normal" },
                                         "review_policy": { "$ref": "#/components/schemas/ReviewPolicy" },
+                                        "strictness": { "$ref": "#/components/schemas/Strictness" },
                                         "audit_mode": { "$ref": "#/components/schemas/AuditMode" },
                                         "use_ocr": { "type": "boolean", "description": "自定义覆盖 OCR 开关" },
                                         "use_qr": { "type": "boolean", "description": "自定义覆盖二维码解码开关" },
+                                        "use_guard": { "type": "boolean", "description": "自定义覆盖 YuFeng-0.6B 语义安全护栏开关" },
                                         "use_subtitles": { "type": "boolean", "description": "自定义覆盖软字幕轨提取开关" },
                                         "use_asr": { "type": "boolean", "description": "自定义覆盖音轨 ASR 开关" },
                                         "ocr_max_frames": { "type": "integer", "minimum": 1, "maximum": 24, "description": "OCR 最大采样帧数" },
@@ -518,17 +639,21 @@ pub fn build_openapi_spec(version: &str) -> Value {
                                 "application/json": {
                                     "example": {
                                         "decision": "block",
+                                        "raw_decision": "block",
+                                        "strictness": "standard",
                                         "action": "block",
                                         "stage": "l1-video+ocr+sub+asr",
                                         "audit_mode": "full",
+                                        "channels_used": { "visual": true, "ocr": true, "qr": true, "subtitles": true, "asr": true, "guard": true, "ocr_max_frames": 10 },
+                                        "l1_decision": "block",
                                         "risk_score": 0.92,
                                         "average": { "neutral": 0.95, "high": 0.01 },
                                         "max": { "neutral": 0.90, "high": 0.05 },
                                         "top_k": [],
                                         "frames": [],
-                                        "ocr_scan": { "frames_scanned": 3, "early_stopped": true, "hits": [] },
-                                        "subtitles": { "tracks": 1, "matched_times": [3.5], "hits": [] },
-                                        "asr": { "transcript": "...", "asr_rtf": 0.08 },
+                                        "ocr_result": { "frames_scanned": 3, "early_stopped": true, "hits": [], "guard_result": null },
+                                        "subtitle_result": { "cue_count": 1, "matched_times": [], "hits": [], "guard_result": null },
+                                        "audio_result": { "has_audio": true, "transcript": "...", "asr_rtf": 0.08, "guard_result": null },
                                         "audit_id": 45,
                                         "review_id": null
                                     }

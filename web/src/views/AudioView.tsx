@@ -4,6 +4,7 @@ import type { ClassifyResult } from "../types/api";
 import { DECISION_TEXT, fmtBytes } from "../lib/format";
 import { IconMic, IconPlay } from "../components/Icons";
 import { ReviewMetaBadges, RiskGauge } from "../components/RiskGauge";
+import { GuardResultCard, InjectionResultCard } from "../components/GuardPanel";
 
 function isAudioLikeFile(f: File): boolean {
   return (
@@ -14,21 +15,32 @@ function isAudioLikeFile(f: File): boolean {
 }
 
 export function AudioView() {
-  const { apiFetch, activeProfile, activeTrust, refreshHealth, showToast, copyText, switchTab } =
+  const { apiFetch, profiles, activeProfile, activeTrust, refreshHealth, showToast, copyText, switchTab } =
     useApp();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [objUrl, setObjUrl] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [language, setLanguage] = useState("auto");
+  const [strictness, setStrictness] = useState("");
   const [reviewPolicy, setReviewPolicy] = useState("");
   const [useL2, setUseL2] = useState(false);
+  const [useGuard, setUseGuard] = useState(true);
+  const [useInjection, setUseInjection] = useState(false);
   const [dryRun, setDryRun] = useState(true);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<ClassifyResult | null>(null);
   const [err, setErr] = useState<{ code?: number; msg: string } | null>(null);
   const reqIdRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+
+  const curProf = profiles.find((p) => p.name === (activeProfile || "default"));
+  const curGuardEnabled = curProf?.guard?.enabled;
+  const curInjEnabled = curProf?.guard?.injection_enabled;
+  useEffect(() => {
+    setUseGuard(curGuardEnabled ?? true);
+    setUseInjection(curInjEnabled ?? false);
+  }, [activeProfile, curGuardEnabled, curInjEnabled]);
 
   useEffect(() => {
     return () => {
@@ -89,8 +101,11 @@ export function AudioView() {
       fd.append("file", file);
       fd.append("profile", activeProfile || "default");
       fd.append("trust_level", activeTrust || "normal");
+      if (strictness) fd.append("strictness", strictness);
       if (reviewPolicy) fd.append("review_policy", reviewPolicy);
       fd.append("language", language);
+      fd.append("use_guard", String(useGuard));
+      fd.append("use_injection", String(useInjection));
       fd.append("use_l2", String(useL2));
       fd.append("dry_run", String(dryRun));
       const r = await apiFetch("/v2/classify-audio", { method: "POST", body: fd, signal: ctrl.signal });
@@ -203,6 +218,15 @@ export function AudioView() {
                 </select>
               </div>
               <div className="field">
+                <label>严格程度 (strictness)</label>
+                <select value={strictness} onChange={(e) => setStrictness(e.target.value)}>
+                  <option value="">跟随策略 ({curProf?.strictness || "standard"})</option>
+                  <option value="lenient">宽松 (lenient · 灰区直接放行)</option>
+                  <option value="standard">标准 (standard · 保留灰区复核)</option>
+                  <option value="strict">严格 (strict · 灰区直接拦截)</option>
+                </select>
+              </div>
+              <div className="field">
                 <label>复核策略覆盖 (review_policy)</label>
                 <select value={reviewPolicy} onChange={(e) => setReviewPolicy(e.target.value)}>
                   <option value="">跟随当前策略</option>
@@ -217,6 +241,20 @@ export function AudioView() {
 
             <div className="composer-foot">
               <div className="toolbar-row" style={{ gap: 12 }}>
+                <label className="switch-row" style={{ gap: 8 }}>
+                  <span className="switch">
+                    <input type="checkbox" checked={useGuard} onChange={(e) => setUseGuard(e.target.checked)} />
+                    <span className="switch-slider" />
+                  </span>
+                  <span>YuFeng 语义护栏</span>
+                </label>
+                <label className="switch-row" style={{ gap: 8 }}>
+                  <span className="switch">
+                    <input type="checkbox" checked={useInjection} onChange={(e) => setUseInjection(e.target.checked)} />
+                    <span className="switch-slider" />
+                  </span>
+                  <span>提示词注入 (PI-CJK)</span>
+                </label>
                 <label className="switch-row" style={{ gap: 8 }}>
                   <span className="switch">
                     <input type="checkbox" checked={useL2} onChange={(e) => setUseL2(e.target.checked)} />
@@ -371,6 +409,18 @@ export function AudioView() {
                             </span>
                           ))}
                         </div>
+                      </div>
+                    )}
+
+                    {result.guard_result && (
+                      <div style={{ paddingTop: 10, borderTop: "1px solid var(--border)" }}>
+                        <GuardResultCard guard={result.guard_result} />
+                      </div>
+                    )}
+
+                    {result.injection_result && (
+                      <div style={{ paddingTop: 10, borderTop: "1px solid var(--border)" }}>
+                        <InjectionResultCard injection={result.injection_result} />
                       </div>
                     )}
 

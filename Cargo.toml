@@ -7,7 +7,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.3"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 
@@ -29,6 +29,7 @@ dirs = "5"
 rusqlite = { version = "0.32", features = ["bundled"] }
 aho-corasick = "1"
 regex = "1"
+tokenizers = { version = "0.22.2", default-features = false, features = ["fancy-regex"] }
 
 [profile.release]
 opt-level = 3

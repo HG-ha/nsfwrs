@@ -27,6 +27,24 @@
     ├── tokenizer_config.json
     ├── vocab.json
     └── merges.txt
+└── guard/                  # 文本语义安全护栏与提示词注入检测（可选）
+    ├── yufeng-xguard-0.6b-onnx/        # YuFeng-XGuard-Reason-0.6B FP16 risk_logsumexp（约 1.4 GB）
+    │   ├── model.onnx
+    │   ├── model.onnx.data
+    │   ├── guard_meta.json             # 必须为 output_mode: "risk_logsumexp"，含 SHA-256
+    │   ├── tokenizer.json
+    │   ├── tokenizer_config.json
+    │   ├── special_tokens_map.json
+    │   ├── LICENSE
+    │   └── README.md
+    └── prompt-injection-cjk-small/     # prompt-injection-guard-cjk-small（INT8 约 229 MB）
+        ├── model_quantized.onnx        # CPU 默认加载 INT8；可另下载 FP32 model.onnx（563 MB）
+        ├── config.json
+        ├── tokenizer.json
+        ├── tokenizer_config.json
+        ├── special_tokens_map.json
+        ├── LICENSE
+        └── README.md
 ```
 
 ### 一键下载（推荐）
@@ -39,6 +57,11 @@
 
 # 下载视觉 + PP-OCRv5（21 MB）+ Qwen3-ASR-0.6B（1.8 GB）
 ./scripts/download_models.sh --all
+
+# 下载文本安全护栏（YuFeng-XGuard-Reason-0.6B + prompt-injection-cjk-small INT8，默认 ModelScope）
+./scripts/download_models.sh --guard
+# 若需额外下载 PI-CJK FP32 权重：NSFWRS_INJECTION_DOWNLOAD_FP32=1 ./scripts/download_models.sh --guard
+# 若需从上游仓库现场导出（不经 ModelScope）：./scripts/download_models.sh --guard --source upstream
 
 # 国内镜像加速示例
 HF_ENDPOINT=https://hf-mirror.com NSFWRS_USE_CHINA_MIRROR=1 ./scripts/download_models.sh --all
@@ -107,7 +130,7 @@ HF_ENDPOINT=https://hf-mirror.com NSFWRS_USE_CHINA_MIRROR=1 ./scripts/download_m
 ### 直接运行 Release 二进制
 | 平台 / 产物 | 系统与运行库要求 |
 | --- | --- |
-| **Linux `x86_64`**（`nsfwrs-0.2.0-linux-x86_64`） | **`glibc >= 2.39`**、`libstdc++`（**`GLIBCXX >= 3.4.31`**）、`libgcc_s.so.1`（即 Ubuntu 24.04+ / Debian 13+；**不支持** Ubuntu 22.04 `glibc 2.35` 或 CentOS 7/8，老系统请改用 Docker）。该 Release 未开启 `asr`，**不需要** `libopenblas`；TLS 使用 `rustls`，**不需要** OpenSSL 运行时库。 |
+| **Linux `x86_64`**（`nsfwrs-0.3.0-linux-x86_64`） | **`glibc >= 2.39`**、`libstdc++`（**`GLIBCXX >= 3.4.31`**）、`libgcc_s.so.1`（即 Ubuntu 24.04+ / Debian 13+；**不支持** Ubuntu 22.04 `glibc 2.35` 或 CentOS 7/8，老系统请改用 Docker）。该 Release 未开启 `asr`，**不需要** `libopenblas`；TLS 使用 `rustls`，**不需要** OpenSSL 运行时库。 |
 | **Linux 自行开启 `--features asr`** | 除上述条件外，另需 `libopenblas0`（及 `libgfortran5`）。 |
 | **Windows `x86_64`**（`-cpu.exe` / `-gpu.exe`） | Windows 10 `1903+` / Windows 11（64 位）；`-gpu.exe` 依赖系统内置 **DirectML**（兼容 NVIDIA / AMD / Intel 显卡，无需安装 CUDA）。 |
 | **音视频审核（全平台裸机）** | 需要 `PATH` 中安装 **`ffmpeg` 与 `ffprobe`**（镜像内置 `6.1.1`，亦已实测兼容 `9.x`）；仅做图片/文字审核时无需安装。 |
@@ -165,6 +188,21 @@ docker compose -f deploy/docker-compose.cuda.yml up -d
 | `NSFWRS_VERIFY_SHA256` / `NSFWRS_EXPECTED_SHA256` | 模型校验开关与期望摘要 | `1` |
 | `NSFWRS_USE_CHINA_MIRROR` / `NSFWRS_GITHUB_MIRROR` | 自动下载时的镜像加速 | 默认按时区自动判断 |
 | `NSFWRS_BATCH_SIZE` / `NSFWRS_TILING` | 批大小与自适应切块 | `4` / `1` |
+
+### 文本安全护栏与提示词注入
+| 变量 | 说明 | 默认值 / 示例 |
+| --- | --- | --- |
+| `NSFWRS_MODELS_DIR` | 模型根目录（同时用于护栏目录路径防穿越校验） | `/models` |
+| `NSFWRS_GUARD_ENABLED` / `NSFWRS_GUARD_DIR` | 开启 YuFeng-0.6B 护栏及目录 | `1` / `/models/guard/yufeng-xguard-0.6b-onnx` |
+| `NSFWRS_GUARD_DEVICE` | YuFeng 推理设备 | 跟随主服务 `NSFWRS_DEVICE` |
+| `NSFWRS_GUARD_REVIEW_THRESHOLD` / `NSFWRS_GUARD_BLOCK_THRESHOLD` | YuFeng 全局复核 / 拦截阈值 | 见系统设置 |
+| `NSFWRS_GUARD_MAX_SEQ_LEN` / `NSFWRS_GUARD_MAX_CHUNKS` | 序列上限（`512..4096`）与滑窗块数上限（`1..16`） | `1024` / `6` |
+| `NSFWRS_GUARD_INTRA_THREADS` / `NSFWRS_GUARD_CONCURRENCY` | ONNX 线程数与并发许可数 | `clamp(cpu/4,1,4)` / `2` |
+| `NSFWRS_INJECTION_ENABLED` / `NSFWRS_INJECTION_DIR` | 开启 PI-CJK 注入检测及目录 | `1` / `/models/guard/prompt-injection-cjk-small` |
+| `NSFWRS_INJECTION_DEVICE` / `NSFWRS_INJECTION_QUANTIZED` | PI-CJK 设备与 INT8 量化开关（`0` 强制 FP32） | `cpu` / CPU 默认优先 INT8 |
+| `NSFWRS_INJECTION_REVIEW_THRESHOLD` / `NSFWRS_INJECTION_BLOCK_THRESHOLD` | PI-CJK 全局复核 / 拦截阈值 | 见系统设置 |
+| `NSFWRS_INJECTION_MAX_SEQ_LEN` / `NSFWRS_INJECTION_MAX_CHUNKS` | 序列上限（`128..2048`）与滑窗块数上限（`1..16`） | `512` / `6` |
+| `NSFWRS_INJECTION_INTRA_THREADS` / `NSFWRS_INJECTION_CONCURRENCY` | ONNX 线程数与并发许可数 | `clamp(cpu/4,1,4)` / `2` |
 
 ### 多模态与 L2 复核
 | 变量 | 说明 |

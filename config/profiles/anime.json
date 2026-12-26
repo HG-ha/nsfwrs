@@ -41,5 +41,13 @@
   },
   "cloud_scene": "anime_art",
   "cache_ttl_secs": 86400,
-  "spam_repeat_threshold": 5
+  "spam_repeat_threshold": 5,
+  "guard": {
+    "review_threshold": 0.4,
+    "block_threshold": 0.82,
+    "injection_enabled": false,
+    "ignore_codes": [],
+    "block_codes": [],
+    "policy_prompt": "Domain: anime, manga, and creative fiction community. Allow fictional combat, fantasy weapons, dramatic villain dialogue, and benign roleplay quotes; block real-world violence instructions, explicit pornography, and exploitation of minors."
+  }
 }

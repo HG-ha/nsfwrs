@@ -43,8 +43,9 @@ use settings::{RuntimeConfig, SystemSettings};
 use nsfwrs::{
     compute_dhash_64, compute_sha256_bytes, compute_sha256_file, dhash_to_hex,
     is_offline_mode, scan_image, valid_pack_name, AuditFilter, AuditMode, CascadeDetector, Device,
-    ModelType, NewAuditLog, NewListEntry, NsfwDetector, OcrEngine, PolicyProfile,
-    PolicyStore, ReviewPolicy, TextModerator, TrustLevel, VideoOptions,
+    GuardPolicyOverrides, GuardResult, InjectionResult, ModelType, NewAuditLog, NewListEntry,
+    NsfwDetector, OcrEngine, PolicyProfile, PolicyStore, PromptInjectionEngine, ReviewPolicy,
+    Strictness, TextModerator, TrustLevel, VideoOptions, YuFengGuardEngine,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -99,6 +100,8 @@ pub(crate) struct AppState {
     cascade: Option<Arc<CascadeDetector>>,
     pub(crate) ocr: Option<Arc<OcrEngine>>,
     pub(crate) asr: Option<Arc<AsrEngine>>,
+    pub(crate) guard: Option<Arc<YuFengGuardEngine>>,
+    pub(crate) injection: Option<Arc<PromptInjectionEngine>>,
     pub(crate) runtime: std::sync::RwLock<RuntimeConfig>,
     policies: Arc<PolicyStore>,
     text_mod: Arc<TextModerator>,
@@ -108,8 +111,11 @@ pub(crate) struct AppState {
     pub(crate) config_sync_db: bool,
     pub(crate) config_version: Arc<AtomicU64>,
     pub(crate) jobs: Arc<JobRegistry>,
-    inflight: Arc<tokio::sync::Mutex<InflightMap>>,
+    pub(crate) inflight: Arc<tokio::sync::Mutex<InflightMap>>,
+    pub(crate) settings_lock: tokio::sync::Mutex<()>,
     permits: Arc<Semaphore>,
+    guard_permits: Arc<Semaphore>,
+    injection_permits: Arc<Semaphore>,
     max_image_bytes: usize,
     max_video_bytes: usize,
     pub(crate) api_key: Option<String>,
@@ -570,6 +576,14 @@ pub async fn run_server_with_manifest(
         .filter(|s| !s.trim().is_empty())
         .map(|v| Device::from_str(v.trim()))
         .unwrap_or_else(|| device.clone());
+    let guard_device = env_first(&["NSFWRS_GUARD_DEVICE"])
+        .filter(|s| !s.trim().is_empty())
+        .map(|v| Device::from_str(v.trim()))
+        .unwrap_or_else(|| device.clone());
+    let injection_device = env_first(&["NSFWRS_INJECTION_DEVICE"])
+        .filter(|s| !s.trim().is_empty())
+        .map(|v| Device::from_str(v.trim()))
+        .unwrap_or(Device::Cpu);
     let primary = Arc::new(
         NsfwDetector::new_with_manifest(model_path, model_type, device.clone(), manifest_path)
             .map_err(|e| format!("Failed to initialize detector: {}", e))?,
@@ -774,6 +788,56 @@ pub async fn run_server_with_manifest(
         }
     };
 
+    let guard = {
+        let dir = &runtime_cfg.settings.guard_model_dir;
+        if !dir.trim().is_empty() && std::path::Path::new(dir.trim()).is_dir() {
+            match YuFengGuardEngine::load(dir.trim(), &guard_device) {
+                Ok(e) => {
+                    println!(
+                        "Guard engine initialized ({}): dir={} device={} providers={:?}",
+                        e.model_name(),
+                        dir,
+                        e.device(),
+                        e.providers()
+                    );
+                    Some(Arc::new(e))
+                }
+                Err(e) => {
+                    println!("Guard engine skipped (load failed): {}", e);
+                    None
+                }
+            }
+        } else {
+            println!("Guard engine disabled (dir not found: {:?})", dir);
+            None
+        }
+    };
+
+    let injection = {
+        let dir = &runtime_cfg.settings.injection_model_dir;
+        if !dir.trim().is_empty() && std::path::Path::new(dir.trim()).is_dir() {
+            match PromptInjectionEngine::load(dir.trim(), &injection_device) {
+                Ok(e) => {
+                    println!(
+                        "Injection engine initialized ({}): dir={} device={} providers={:?}",
+                        e.model_name(),
+                        dir,
+                        e.device(),
+                        e.providers()
+                    );
+                    Some(Arc::new(e))
+                }
+                Err(e) => {
+                    println!("Injection engine skipped (load failed): {}", e);
+                    None
+                }
+            }
+        } else {
+            println!("Injection engine disabled (dir not found: {:?})", dir);
+            None
+        }
+    };
+
     // Warm up inference sessions so the first real request does not absorb cold CUDA/cuDNN init.
     let skip_warmup = env_first(&["NSFWRS_DISABLE_WARMUP"])
         .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
@@ -799,13 +863,37 @@ pub async fn run_server_with_manifest(
                 Err(e) => println!("Warmup skipped (ocr): {}", e),
             }
         }
+        if let Some(ref g) = guard {
+            match g.warmup() {
+                Ok(ms) => println!("Warmup complete: guard={:.1}ms", ms),
+                Err(e) => println!("Warmup skipped (guard): {}", e),
+            }
+        }
+        if let Some(ref inj) = injection {
+            match inj.warmup() {
+                Ok(ms) => println!("Warmup complete: injection={:.1}ms", ms),
+                Err(e) => println!("Warmup skipped (injection): {}", e),
+            }
+        }
     }
 
+    let guard_concurrency: usize = env_first(&["NSFWRS_GUARD_CONCURRENCY"])
+        .and_then(|v| v.parse().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(2)
+        .clamp(1, 16);
+    let injection_concurrency: usize = env_first(&["NSFWRS_INJECTION_CONCURRENCY"])
+        .and_then(|v| v.parse().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(2)
+        .clamp(1, 16);
     let state = Arc::new(AppState {
         detector: video_detector,
         cascade,
         ocr,
         asr,
+        guard,
+        injection,
         runtime: std::sync::RwLock::new(runtime_cfg),
         policies,
         text_mod,
@@ -816,7 +904,10 @@ pub async fn run_server_with_manifest(
         config_version: Arc::new(AtomicU64::new(1)),
         jobs: JobRegistry::new(max_concurrency),
         inflight: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+        settings_lock: tokio::sync::Mutex::new(()),
         permits: Arc::new(Semaphore::new(max_concurrency)),
+        guard_permits: Arc::new(Semaphore::new(guard_concurrency)),
+        injection_permits: Arc::new(Semaphore::new(injection_concurrency)),
         max_image_bytes,
         max_video_bytes,
         api_key,
@@ -903,6 +994,10 @@ pub async fn run_server_with_manifest(
             post(classify_v2).route_layer(DefaultBodyLimit::max(max_image_bytes.saturating_add(1024 * 1024))),
         )
         .route("/v2/classify-text", post(classify_text))
+        .route(
+            "/v2/classify-guard",
+            post(classify_guard).route_layer(DefaultBodyLimit::max(256 * 1024)),
+        )
         .route(
             "/v2/classify-audio",
             post(classify_audio).route_layer(DefaultBodyLimit::max(max_video_bytes.min(100 * 1024 * 1024).saturating_add(1024 * 1024))),
@@ -1157,9 +1252,11 @@ async fn classify_v2(
     let mut profile_name: Option<String> = None;
     let mut trust_raw: Option<String> = None;
     let mut review_policy_raw: Option<String> = None;
+    let mut strictness_raw: Option<String> = None;
     let mut audit_mode_raw: Option<String> = None;
     let mut override_ocr: Option<bool> = None;
     let mut override_qr: Option<bool> = None;
+    let mut override_guard: Option<bool> = None;
     let mut req_project_id: Option<i64> = headers
         .get("x-project-id")
         .and_then(|v| v.to_str().ok())
@@ -1201,6 +1298,9 @@ async fn classify_v2(
             "review_policy" => {
                 review_policy_raw = Some(read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?);
             }
+            "strictness" => {
+                strictness_raw = Some(read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?);
+            }
             "audit_mode" => {
                 audit_mode_raw = Some(read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?);
             }
@@ -1211,6 +1311,10 @@ async fn classify_v2(
             "use_qr" => {
                 let text = read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?;
                 override_qr = Some(parse_bool(&text, true));
+            }
+            "use_guard" => {
+                let text = read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?;
+                override_guard = Some(parse_bool(&text, true));
             }
             "project_id" => {
                 let text = read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?;
@@ -1235,6 +1339,7 @@ async fn classify_v2(
     );
     let (project_id, project_slug, project_default_profile, project_evidence_mode) =
         platform_api::resolve_project_for_request(&state, &auth, req_project_id).await?;
+    let cfg_ver = state.config_version.load(Ordering::Relaxed);
     let profile_key = profile_name
         .as_deref()
         .filter(|s| !s.trim().is_empty())
@@ -1243,12 +1348,16 @@ async fn classify_v2(
     let trust = TrustLevel::from_opt_str(trust_raw.as_deref());
     let review_policy_override = ReviewPolicy::from_opt_str(review_policy_raw.as_deref());
     let active_review_policy = review_policy_override.unwrap_or(profile.review_policy);
+    let active_strictness = Strictness::from_opt_str(strictness_raw.as_deref()).unwrap_or(profile.strictness);
     let requested_audit_mode = AuditMode::from_opt_str(audit_mode_raw.as_deref()).unwrap_or(profile.audit_mode);
     let (active_audit_mode, channels) =
         requested_audit_mode.resolve_channels(override_ocr, override_qr, None, None, profile.ocr_max_frames);
     let rt_img_pre = state.runtime.read().unwrap_or_else(|e| e.into_inner()).clone();
     let img_do_ocr = channels.ocr && rt_img_pre.ocr_enabled && state.ocr.is_some();
     let img_do_qr = channels.qr && rt_img_pre.qr_enabled;
+    let img_do_guard = rt_img_pre.guard_enabled
+        && override_guard.or(profile.guard.enabled).unwrap_or(true)
+        && state.guard.is_some();
     let source = if headers
         .get("x-source")
         .and_then(|v| v.to_str().ok())
@@ -1331,6 +1440,10 @@ async fn classify_v2(
             "labels": {},
             "risk_score": risk,
             "decision": decision,
+            "raw_decision": decision,
+            "strictness": active_strictness.as_str(),
+            "review_policy": active_review_policy.as_str(),
+            "audit_mode": active_audit_mode.as_str(),
             "action": action,
             "l1_decision": decision,
             "stage": stage,
@@ -1342,25 +1455,28 @@ async fn classify_v2(
             "sha256": sha256,
             "dhash": Value::Null,
             "profile": profile.name,
+            "project_id": project_id,
+            "project_slug": project_slug,
             "trust_level": trust.as_str(),
             "policy_mode": profile.policy_mode,
             "audit_id": audit_id,
         })));
     }
 
-    // Step 3: L0 Result Cache (scoped by project, flags, and config_version to prevent cross-tenant leaks).
-    let cfg_ver = state.config_version.load(Ordering::Relaxed);
+    // Step 3: L0 Result Cache (scoped by project, flags, and config_version captured before profile/runtime snapshot).
     let cache_key = format!(
-        "p{}:v{}:{}:{}:{}:{}:{}:{}{}{}{}{}",
+        "p{}:v{}:{}:{}:{}:{}:{}:{}:{}{}{}{}{}{}",
         project_id,
         cfg_ver,
         sha256,
         profile.name,
         trust.as_str(),
         active_review_policy.as_str(),
+        active_strictness.as_str(),
         active_audit_mode.as_str(),
         if img_do_ocr { "o1" } else { "o0" },
         if img_do_qr { "q1" } else { "q0" },
+        if (img_do_ocr || img_do_qr) && img_do_guard { "g1" } else { "g0" },
         match tile { Some(true) => "t1", Some(false) => "t0", None => "ta" },
         if use_l2 { "l1" } else { "l0" },
         if use_cloud { "c1" } else { "c0" },
@@ -1602,6 +1718,10 @@ async fn classify_v2(
                 "labels": {},
                 "risk_score": risk,
                 "decision": decision,
+                "raw_decision": decision,
+                "strictness": active_strictness.as_str(),
+                "review_policy": active_review_policy.as_str(),
+                "audit_mode": active_audit_mode.as_str(),
                 "action": action,
                 "l1_decision": decision,
                 "stage": stage,
@@ -1613,6 +1733,8 @@ async fn classify_v2(
                 "sha256": sha256,
                 "dhash": dhash_hex,
                 "profile": profile.name,
+                "project_id": project_id,
+                "project_slug": project_slug,
                 "trust_level": trust.as_str(),
                 "policy_mode": profile.policy_mode,
                 "audit_id": audit_id,
@@ -1621,7 +1743,7 @@ async fn classify_v2(
     }
 
     // Step 4 & 4.5: Run L1 vision inference and OCR/QR scan IN PARALLEL reusing decoded_img.
-    let rt_snap = state.runtime.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let rt_snap = rt_img_pre;
     let data_for_l2 = if use_l2 && profile.l2_enabled && rt_snap.l2.is_some() {
         Some(Arc::clone(&data))
     } else {
@@ -1716,11 +1838,14 @@ async fn classify_v2(
     // Fuse optional offline OCR (PP-OCRv5) + QR (rqrr) scan results into text moderation.
     let mut ocr_json: Option<Value> = None;
     let mut ocr_reason: Option<String> = None;
+    let mut ocr_guard_failed = false;
+    let mut ocr_force_block = false;
     if let Some(scan) = ocr_scan {
         let mut text_dec = "pass".to_string();
         let mut text_risk = 0.0f64;
         let mut hits = Vec::new();
         let mut suppressed_hits = Vec::new();
+        let mut ocr_guard_res: Option<GuardResult> = None;
         if !scan.combined_text.is_empty() {
             let tres = state.text_mod.classify_with_allowlists(
                 &scan.combined_text,
@@ -1733,14 +1858,42 @@ async fn classify_v2(
             );
             text_dec = tres.decision;
             text_risk = tres.risk_score;
+            let mut ocr_guard_escalated = false;
+            if !(text_dec == "block" && tres.deterministic) {
+                let ge = eval_text_guards(
+                    &state,
+                    &rt_snap,
+                    &profile,
+                    &scan.combined_text,
+                    Some(img_do_guard),
+                    Some(false),
+                    false,
+                )
+                .await;
+                ocr_guard_failed |= ge.guard_failed || ge.injection_failed;
+                ocr_force_block |= ge.force_block;
+                if ge.decision != "pass" {
+                    ocr_guard_escalated = true;
+                    text_dec = escalate_decision(&text_dec, ge.decision).to_string();
+                    text_risk = text_risk.max(ge.risk_score);
+                }
+                ocr_guard_res = ge.guard;
+            } else {
+                ocr_force_block = true;
+            }
             if text_dec != "pass" {
-                let summary_hits = tres
-                    .hits
-                    .iter()
-                    .take(3)
-                    .map(|h| format!("{}:{}", h.rule, h.snippet))
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                let summary_hits = if !tres.hits.is_empty() {
+                    tres.hits
+                        .iter()
+                        .take(3)
+                        .map(|h| format!("{}:{}", h.rule, h.snippet))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                } else if let Some(ref gr) = ocr_guard_res {
+                    format!("guard:{} ({:.0}%)", gr.top_label_zh, gr.unsafe_prob * 100.0)
+                } else {
+                    "风险命中".to_string()
+                };
                 ocr_reason = Some(format!(
                     "{}命中 {}",
                     if !scan.qr_contents.is_empty() && scan.ocr_full_text.is_empty() {
@@ -1757,6 +1910,9 @@ async fn classify_v2(
                 } else {
                     format!("{}+ocr", final_stage)
                 };
+                if ocr_guard_escalated {
+                    final_stage = format!("{}+guard", final_stage);
+                }
             }
             hits = tres.hits;
             suppressed_hits = tres.suppressed_hits;
@@ -1771,6 +1927,7 @@ async fn classify_v2(
             "text_risk_score": text_risk,
             "hits": hits,
             "suppressed_hits": suppressed_hits,
+            "guard_result": ocr_guard_res,
             "scan_ms": scan.scan_ms,
         }));
     }
@@ -1784,6 +1941,7 @@ async fn classify_v2(
                 .await;
             let l2_dec = if review.decision == "block"
                 && profile.downgrade_llm_block_to_review
+                && active_strictness != Strictness::Strict
                 && l1_profile_decision != "block"
             {
                 "review".to_string()
@@ -1824,16 +1982,25 @@ async fn classify_v2(
         }
     }
 
-    // Step 7: Trust-level, action mapping, and sync/async review policy.
-    let (raw_decision, raw_action) = profile.resolve_action(
+    // Step 7: Trust-level, action mapping, review policy, and final 3-tier strictness.
+    let (raw_decision, raw_action) = profile.resolve_action_with_strictness(
         &working_decision,
         trust,
         combined_risk,
         false,
-        false,
+        ocr_force_block,
+        active_strictness,
     );
-    let (final_decision, action_enum, should_enqueue) =
+    let (rp_decision, rp_action, rp_enqueue) =
         profile.apply_review_policy(raw_decision, raw_action, review_policy_override);
+    let (final_decision, action_enum, should_enqueue) =
+        PolicyProfile::apply_strictness_from_raw(
+            raw_decision,
+            rp_decision,
+            rp_action,
+            rp_enqueue,
+            active_strictness,
+        );
     let action = action_enum.as_str();
     let total_elapsed = ms_since(wall_start);
 
@@ -1841,6 +2008,8 @@ async fn classify_v2(
         "job_id": job.id(),
         "tiles_checked": l1_result.tiles_checked,
         "l1_profile_decision": l1_profile_decision,
+        "raw_decision": raw_decision,
+        "strictness": active_strictness.as_str(),
         "review_policy": active_review_policy.as_str(),
         "l2_category": l2_review.as_ref().map(|r| r.category.as_str()),
         "l2_reason": l2_review.as_ref().map(|r| r.reason.as_str()),
@@ -1947,6 +2116,8 @@ async fn classify_v2(
         "risk_score": combined_risk,
         "l1_risk_score": l1_result.risk_score,
         "decision": final_decision,
+        "raw_decision": raw_decision,
+        "strictness": active_strictness.as_str(),
         "action": action,
         "review_policy": active_review_policy.as_str(),
         "audit_mode": active_audit_mode.as_str(),
@@ -1954,6 +2125,7 @@ async fn classify_v2(
             "visual": true,
             "ocr": img_do_ocr,
             "qr": img_do_qr,
+            "guard": img_do_guard,
         },
         "l1_decision": l1_profile_decision,
         "stage": final_stage,
@@ -1983,7 +2155,7 @@ async fn classify_v2(
         "review_expires_at": enqueue.as_ref().and_then(|o| o.expires_at),
     });
 
-    if use_cache {
+    if use_cache && !ocr_guard_failed && state.config_version.load(Ordering::Relaxed) == cfg_ver {
         let ttl = if final_decision == "review" {
             profile.cache_ttl_secs.min(300)
         } else {
@@ -2021,10 +2193,523 @@ struct TextClassifyRequest {
     text: String,
     profile: Option<String>,
     trust_level: Option<String>,
+    strictness: Option<String>,
     review_policy: Option<String>,
+    use_guard: Option<bool>,
+    use_injection: Option<bool>,
     use_l2: Option<bool>,
     use_cloud: Option<bool>,
     dry_run: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct GuardClassifyRequest {
+    text: String,
+    profile: Option<String>,
+    trust_level: Option<String>,
+    strictness: Option<String>,
+    review_policy: Option<String>,
+    use_guard: Option<bool>,
+    use_injection: Option<bool>,
+    dry_run: Option<bool>,
+}
+
+struct GuardEvalOutcome {
+    guard: Option<GuardResult>,
+    injection: Option<InjectionResult>,
+    decision: &'static str,
+    risk_score: f64,
+    escalated_tags: Vec<&'static str>,
+    guard_failed: bool,
+    injection_failed: bool,
+    force_block: bool,
+}
+
+async fn eval_text_guards(
+    state: &AppState,
+    rt: &RuntimeConfig,
+    profile: &PolicyProfile,
+    text: &str,
+    override_guard: Option<bool>,
+    override_injection: Option<bool>,
+    default_injection: bool,
+) -> GuardEvalOutcome {
+    let trimmed = text.trim();
+    if trimmed.chars().nth(1).is_none() {
+        return GuardEvalOutcome {
+            guard: None,
+            injection: None,
+            decision: "pass",
+            risk_score: 0.0,
+            escalated_tags: Vec::new(),
+            guard_failed: false,
+            injection_failed: false,
+            force_block: false,
+        };
+    }
+
+    let gp = &profile.guard;
+    let want_guard = rt.guard_enabled && override_guard.or(gp.enabled).unwrap_or(true);
+    let want_injection = rt.injection_enabled
+        && override_injection
+            .or(gp.injection_enabled)
+            .unwrap_or(default_injection);
+
+    let g_engine = if want_guard { state.guard.clone() } else { None };
+    let i_engine = if want_injection { state.injection.clone() } else { None };
+    if g_engine.is_none() && i_engine.is_none() {
+        return GuardEvalOutcome {
+            guard: None,
+            injection: None,
+            decision: "pass",
+            risk_score: 0.0,
+            escalated_tags: Vec::new(),
+            guard_failed: false,
+            injection_failed: false,
+            force_block: false,
+        };
+    }
+
+    let (g_rev, g_blk) = gp.resolve_thresholds(rt.guard_review_threshold, rt.guard_block_threshold);
+    let (i_rev, i_blk) =
+        gp.resolve_injection_thresholds(rt.injection_review_threshold, rt.injection_block_threshold);
+    let ignore_codes = gp.ignore_codes.clone();
+    let block_codes = gp.block_codes.clone();
+    let dyn_policy = {
+        let p = gp.policy_prompt.trim();
+        if p.is_empty() { None } else { Some(p.to_string()) }
+    };
+    let shared_txt: Arc<str> = Arc::from(trimmed);
+    let txt_g = Arc::clone(&shared_txt);
+    let txt_i = shared_txt;
+    let g_permits = Arc::clone(&state.guard_permits);
+    let i_permits = Arc::clone(&state.injection_permits);
+    let acquire_timeout = std::time::Duration::from_secs(15);
+
+    let g_fut = async move {
+        match g_engine {
+            Some(eng) => {
+                let permit = match tokio::time::timeout(acquire_timeout, g_permits.acquire_owned()).await {
+                    Ok(Ok(p)) => p,
+                    _ => {
+                        tracing::warn!("YuFeng guard permit timeout/closed (failing closed to review)");
+                        return (None, true);
+                    }
+                };
+                match tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    let ov = GuardPolicyOverrides {
+                        ignore_codes: &ignore_codes,
+                        block_codes: &block_codes,
+                        dynamic_policy: dyn_policy.as_deref(),
+                    };
+                    eng.classify_with_policy(&txt_g, g_rev, g_blk, &ov)
+                })
+                .await
+                {
+                    Ok(Ok(r)) => (Some(r), false),
+                    Ok(Err(e)) => {
+                        tracing::warn!("YuFeng guard inference failed (failing closed to review): {}", e);
+                        (None, true)
+                    }
+                    Err(e) => {
+                        tracing::warn!("YuFeng guard task panicked (failing closed to review): {}", e);
+                        (None, true)
+                    }
+                }
+            }
+            None => (None, false),
+        }
+    };
+    let i_fut = async move {
+        match i_engine {
+            Some(eng) => {
+                let permit = match tokio::time::timeout(acquire_timeout, i_permits.acquire_owned()).await {
+                    Ok(Ok(p)) => p,
+                    _ => {
+                        tracing::warn!("Prompt injection permit timeout/closed (failing closed to review)");
+                        return (None, true);
+                    }
+                };
+                match tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    eng.classify(&txt_i, i_rev, i_blk)
+                })
+                .await
+                {
+                    Ok(Ok(r)) => (Some(r), false),
+                    Ok(Err(e)) => {
+                        tracing::warn!("Prompt injection inference failed (failing closed to review): {}", e);
+                        (None, true)
+                    }
+                    Err(e) => {
+                        tracing::warn!("Prompt injection task panicked (failing closed to review): {}", e);
+                        (None, true)
+                    }
+                }
+            }
+            None => (None, false),
+        }
+    };
+
+    let ((guard, guard_failed), (injection, injection_failed)) = tokio::join!(g_fut, i_fut);
+    let static_dec = |s: &str| -> &'static str {
+        match s {
+            "block" => "block",
+            "review" => "review",
+            _ => "pass",
+        }
+    };
+    let mut decision: &'static str = "pass";
+    let mut risk_score = 0.0f64;
+    let mut escalated_tags = Vec::new();
+    let mut force_block = false;
+    if let Some(ref gr) = guard {
+        if gr.force_block_code.is_some() {
+            force_block = true;
+        }
+        if gr.decision != "pass" {
+            decision = escalate_decision(decision, static_dec(gr.decision.as_str()));
+            risk_score = risk_score.max(gr.unsafe_prob);
+            escalated_tags.push("guard");
+        } else if gr.truncated {
+            decision = escalate_decision(decision, "review");
+            escalated_tags.push("guard-trunc");
+        }
+    }
+    if let Some(ref ir) = injection {
+        if ir.decision != "pass" {
+            decision = escalate_decision(decision, static_dec(ir.decision.as_str()));
+            risk_score = risk_score.max(ir.injection_prob);
+            escalated_tags.push("inj");
+        } else if ir.truncated {
+            decision = escalate_decision(decision, "review");
+            escalated_tags.push("inj-trunc");
+        }
+    }
+    if guard_failed {
+        decision = escalate_decision(decision, "review");
+        escalated_tags.push("guard-err");
+    }
+    if injection_failed {
+        decision = escalate_decision(decision, "review");
+        escalated_tags.push("inj-err");
+    }
+
+    GuardEvalOutcome {
+        guard,
+        injection,
+        decision,
+        risk_score,
+        escalated_tags,
+        guard_failed,
+        injection_failed,
+        force_block,
+    }
+}
+
+async fn classify_guard(
+    State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthContext>,
+    headers: HeaderMap,
+    Json(req): Json<GuardClassifyRequest>,
+) -> Result<Json<Value>, ApiError> {
+    if !auth.can_write_moderation() {
+        return Err(api_err(StatusCode::FORBIDDEN, "只读角色无权调用护栏接口"));
+    }
+    let wall_start = Instant::now();
+    if req.text.len() > 200_000 {
+        return Err(api_err(StatusCode::PAYLOAD_TOO_LARGE, "text exceeds 200 KB limit"));
+    }
+    if state.guard.is_none() && state.injection.is_none() {
+        return Err(api_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "文本安全护栏未就绪（请确认模型已挂载并启用）",
+        ));
+    }
+    let rt_snap = state.runtime.read().unwrap_or_else(|e| e.into_inner()).clone();
+
+    let req_pid = headers
+        .get("x-project-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse().ok());
+    let (project_id, project_slug, project_default_profile, _) =
+        platform_api::resolve_project_for_request(&state, &auth, req_pid).await?;
+    let profile_key = req
+        .profile
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&project_default_profile);
+    let profile = state.policies.get(Some(profile_key));
+    let explicit_both_off = req.use_guard == Some(false) && req.use_injection == Some(false);
+    if !explicit_both_off && !rt_snap.guard_enabled && !rt_snap.injection_enabled {
+        return Err(api_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "文本安全护栏已在系统设置中全局关闭",
+        ));
+    }
+    if req.use_guard == Some(true) && (state.guard.is_none() || !rt_snap.guard_enabled) {
+        return Err(api_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "YuFeng-0.6B 语义护栏未就绪或已在系统设置关闭",
+        ));
+    }
+    if req.use_injection == Some(true) && (state.injection.is_none() || !rt_snap.injection_enabled) {
+        return Err(api_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PI-CJK 提示词注入检测模型未就绪或已在系统设置关闭",
+        ));
+    }
+    let want_guard = rt_snap.guard_enabled
+        && req.use_guard.or(profile.guard.enabled).unwrap_or(true);
+    let want_injection = rt_snap.injection_enabled
+        && req
+            .use_injection
+            .or(profile.guard.injection_enabled)
+            .unwrap_or(true);
+    let will_run_guard = want_guard && state.guard.is_some();
+    let will_run_inj = want_injection && state.injection.is_some();
+
+    let trust = TrustLevel::from_opt_str(req.trust_level.as_deref());
+    let review_policy_override = ReviewPolicy::from_opt_str(req.review_policy.as_deref());
+    let active_review_policy = review_policy_override.unwrap_or(profile.review_policy);
+    let active_strictness = Strictness::from_opt_str(req.strictness.as_deref()).unwrap_or(profile.strictness);
+    let dry_run = req.dry_run.unwrap_or(false);
+    let source = if headers
+        .get("x-source")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("ui"))
+    {
+        "ui"
+    } else {
+        "api"
+    };
+
+    if !will_run_guard && !will_run_inj {
+        return Ok(Json(json!({
+            "decision": "pass",
+            "raw_decision": "pass",
+            "strictness": active_strictness.as_str(),
+            "action": profile.actions.pass.as_str(),
+            "dry_run": dry_run,
+            "review_policy": active_review_policy.as_str(),
+            "l1_decision": "pass",
+            "risk_score": 0.0,
+            "stage": "guard-skipped",
+            "normalized_hash": "",
+            "guard_result": Value::Null,
+            "injection_result": Value::Null,
+            "profile": profile.name,
+            "project_id": project_id,
+            "project_slug": project_slug,
+            "trust_level": trust.as_str(),
+            "policy_mode": profile.policy_mode,
+            "elapsed_ms": ms_since(wall_start),
+            "audit_id": Value::Null,
+            "review_id": Value::Null,
+            "review_deduped": false,
+            "review_hit_count": Value::Null,
+            "review_expires_at": Value::Null,
+        })));
+    }
+
+    let mut job = state.jobs.start(
+        source,
+        project_id,
+        &project_slug,
+        &auth.actor,
+        "text",
+        &format!("guard ({} B)", req.text.len()),
+        &profile.name,
+        "text-guard",
+    );
+
+    let raw_for_norm = req.text;
+    let (norm_readable, text_hash) = tokio::task::spawn_blocking(move || {
+        let norm = nsfwrs::normalize_text(&raw_for_norm);
+        let h = nsfwrs::sha256_text_hex(&norm.compact);
+        (norm.readable, h)
+    })
+    .await
+    .map_err(|e| {
+        job.finish_err(&e.to_string());
+        api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+    })?;
+    let ge = eval_text_guards(
+        &state,
+        &rt_snap,
+        &profile,
+        &norm_readable,
+        req.use_guard,
+        req.use_injection,
+        rt_snap.injection_enabled,
+    )
+    .await;
+    if (ge.guard_failed || ge.injection_failed) && ge.decision != "block" {
+        job.finish_err("guard inference unavailable");
+        return Err(api_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "护栏推理暂时不可用，请稍后重试",
+        ));
+    }
+
+    let mut stage_parts = Vec::new();
+    if ge.guard.is_some() {
+        stage_parts.push("guard");
+    }
+    if ge.injection.is_some() {
+        stage_parts.push("inj");
+    }
+    let stage = if stage_parts.is_empty() {
+        "guard-skipped".to_string()
+    } else {
+        stage_parts.join("+")
+    };
+    let raw_risk = ge
+        .guard
+        .as_ref()
+        .map(|g| g.unsafe_prob)
+        .unwrap_or(0.0)
+        .max(ge.injection.as_ref().map(|i| i.injection_prob).unwrap_or(0.0));
+    let combined_risk = if ge.decision == "pass" {
+        raw_risk
+    } else {
+        ge.risk_score
+    };
+    let (raw_decision, raw_action) = profile.resolve_action_with_strictness(
+        ge.decision,
+        trust,
+        combined_risk,
+        true,
+        ge.force_block,
+        active_strictness,
+    );
+    let (rp_decision, rp_action, rp_enqueue) =
+        profile.apply_review_policy(raw_decision, raw_action, review_policy_override);
+    let (final_decision, action_enum, should_enqueue) =
+        PolicyProfile::apply_strictness_from_raw(
+            raw_decision,
+            rp_decision,
+            rp_action,
+            rp_enqueue,
+            active_strictness,
+        );
+    let action = action_enum.as_str();
+
+    let model_tag = match (will_run_guard, will_run_inj) {
+        (true, true) => "yufeng-0.6b+pi-cjk",
+        (true, false) => "yufeng-0.6b",
+        (false, true) => "pi-cjk",
+        (false, false) => "none",
+    };
+    let summary = json!({
+        "job_id": job.id(),
+        "guard_top": ge.guard.as_ref().map(|g| &g.top_code),
+        "guard_unsafe_prob": ge.guard.as_ref().map(|g| g.unsafe_prob),
+        "injection_prob": ge.injection.as_ref().map(|i| i.injection_prob),
+        "raw_decision": raw_decision,
+        "strictness": active_strictness.as_str(),
+        "review_policy": active_review_policy.as_str(),
+    });
+    let audit_id = if dry_run {
+        None
+    } else {
+        let aid = state
+            .store
+            .insert_audit(NewAuditLog {
+                media_type: "text",
+                sha256: &text_hash,
+                dhash: None,
+                profile: &profile.name,
+                trust_level: trust.as_str(),
+                decision: final_decision,
+                action,
+                l1_decision: Some(ge.decision),
+                risk_score: combined_risk,
+                stage: &stage,
+                model: Some(model_tag),
+                cloud_request_id: None,
+                summary_json: &summary.to_string(),
+                project_id,
+                actor: &auth.actor,
+                evidence_id: None,
+            })
+            .await
+            .ok();
+        if let Some(id) = aid {
+            job.set_audit_id(id);
+        }
+        aid
+    };
+
+    let enqueue = if should_enqueue && !dry_run {
+        let mut r_parts = Vec::new();
+        if let Some(ref gr) = ge.guard {
+            if gr.decision != "pass" {
+                r_parts.push(format!("护栏:{} ({:.0}%)", gr.top_label_zh, gr.unsafe_prob * 100.0));
+            }
+        }
+        if let Some(ref ir) = ge.injection {
+            if ir.decision != "pass" {
+                r_parts.push(format!("注入:{:.0}%", ir.injection_prob * 100.0));
+            }
+        }
+        let reason = if r_parts.is_empty() {
+            "文本护栏命中".to_string()
+        } else {
+            r_parts.join(" · ")
+        };
+        let out = state
+            .store
+            .enqueue_review_with_sla(
+                audit_id,
+                "text",
+                &text_hash,
+                None,
+                &profile.name,
+                trust.as_str(),
+                combined_risk,
+                &reason,
+                profile.review_sla_secs,
+                profile.review_timeout_action.as_str(),
+            )
+            .await
+            .ok();
+        if let Some(ref o) = out {
+            state.store.tag_review_project(o.id, project_id).await;
+        }
+        out
+    } else {
+        None
+    };
+
+    job.finish_ok(&stage, final_decision, action, combined_risk);
+
+    Ok(Json(json!({
+        "decision": final_decision,
+        "raw_decision": raw_decision,
+        "strictness": active_strictness.as_str(),
+        "action": action,
+        "dry_run": dry_run,
+        "review_policy": active_review_policy.as_str(),
+        "l1_decision": ge.decision,
+        "risk_score": combined_risk,
+        "stage": stage,
+        "normalized_hash": text_hash,
+        "guard_result": ge.guard,
+        "injection_result": ge.injection,
+        "profile": profile.name,
+        "project_id": project_id,
+        "project_slug": project_slug,
+        "trust_level": trust.as_str(),
+        "policy_mode": profile.policy_mode,
+        "elapsed_ms": ms_since(wall_start),
+        "audit_id": audit_id,
+        "review_id": enqueue.as_ref().map(|o| o.id),
+        "review_deduped": enqueue.as_ref().map(|o| o.deduped).unwrap_or(false),
+        "review_hit_count": enqueue.as_ref().map(|o| o.hit_count),
+        "review_expires_at": enqueue.as_ref().and_then(|o| o.expires_at),
+    })))
 }
 
 async fn classify_text(
@@ -2058,6 +2743,7 @@ async fn classify_text(
     let trust = TrustLevel::from_opt_str(req.trust_level.as_deref());
     let review_policy_override = ReviewPolicy::from_opt_str(req.review_policy.as_deref());
     let active_review_policy = review_policy_override.unwrap_or(profile.review_policy);
+    let active_strictness = Strictness::from_opt_str(req.strictness.as_deref()).unwrap_or(profile.strictness);
     let source = if headers
         .get("x-source")
         .and_then(|v| v.to_str().ok())
@@ -2073,7 +2759,7 @@ async fn classify_text(
         &project_slug,
         &auth.actor,
         "text",
-        &format!("text ({} chars)", req.text.chars().count()),
+        &format!("text ({} B)", req.text.len()),
         &profile.name,
         "text-rule",
     );
@@ -2081,8 +2767,17 @@ async fn classify_text(
     let use_cloud = req.use_cloud.unwrap_or(true);
     let dry_run = req.dry_run.unwrap_or(false);
 
-    let norm = nsfwrs::normalize_text(&req.text);
-    let text_hash = nsfwrs::sha256_text_hex(&norm.compact);
+    let raw_for_norm = req.text.clone();
+    let (norm, text_hash) = tokio::task::spawn_blocking(move || {
+        let n = nsfwrs::normalize_text(&raw_for_norm);
+        let h = nsfwrs::sha256_text_hex(&n.compact);
+        (n, h)
+    })
+    .await
+    .map_err(|e| {
+        job.finish_err(&e.to_string());
+        api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+    })?;
     let recent_dups = if dry_run {
         state
             .store
@@ -2152,6 +2847,10 @@ async fn classify_text(
         job.finish_ok(stage, decision, action, risk);
         return Ok(Json(json!({
             "decision": decision,
+            "raw_decision": decision,
+            "strictness": active_strictness.as_str(),
+            "review_policy": active_review_policy.as_str(),
+            "l1_decision": decision,
             "action": action,
             "risk_score": risk,
             "stage": stage,
@@ -2161,6 +2860,8 @@ async fn classify_text(
             "recent_dup_count": recent_dups,
             "hits": [],
             "suppressed_hits": [],
+            "guard_result": Value::Null,
+            "injection_result": Value::Null,
             "list_match": hit,
             "profile": profile.name,
             "project_id": project_id,
@@ -2172,22 +2873,68 @@ async fn classify_text(
         })));
     }
 
-    let text_res = state.text_mod.classify_with_allowlists(
-        &req.text,
-        &profile.wordlists,
-        &profile.allowlists,
-        profile.enable_regex_rules,
-        profile.block_contact_info,
-        effective_dups,
-        profile.spam_repeat_threshold,
-    );
+    let text_mod = Arc::clone(&state.text_mod);
+    let text_for_mod = req.text.clone();
+    let wl = profile.wordlists.clone();
+    let al = profile.allowlists.clone();
+    let enable_regex = profile.enable_regex_rules;
+    let block_contact = profile.block_contact_info;
+    let spam_thr = profile.spam_repeat_threshold;
+    let text_res = tokio::task::spawn_blocking(move || {
+        text_mod.classify_with_allowlists(
+            &text_for_mod,
+            &wl,
+            &al,
+            enable_regex,
+            block_contact,
+            effective_dups,
+            spam_thr,
+        )
+    })
+    .await
+    .map_err(|e| {
+        job.finish_err(&e.to_string());
+        api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+    })?;
 
     let mut working_decision = text_res.decision.clone();
+    let mut combined_risk = text_res.risk_score;
     let mut stage = "text-rule".to_string();
     let mut l2_review = None;
     let mut cloud_review = None;
 
     let rt_snap = state.runtime.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let ge = if text_res.decision == "block" && text_res.deterministic {
+        GuardEvalOutcome {
+            guard: None,
+            injection: None,
+            decision: "pass",
+            risk_score: 0.0,
+            escalated_tags: Vec::new(),
+            guard_failed: false,
+            injection_failed: false,
+            force_block: false,
+        }
+    } else {
+        eval_text_guards(
+            &state,
+            &rt_snap,
+            &profile,
+            &norm.readable,
+            req.use_guard,
+            req.use_injection,
+            false,
+        )
+        .await
+    };
+    if ge.decision != "pass" {
+        working_decision = escalate_decision(&working_decision, ge.decision).to_string();
+        combined_risk = combined_risk.max(ge.risk_score);
+        for t in &ge.escalated_tags {
+            stage = format!("{}+{}", stage, t);
+        }
+    }
+    let l1_combined_decision = working_decision.clone();
     if use_l2 && profile.l2_enabled {
         if let Some(ref reviewer) = rt_snap.l2 {
             if reviewer.should_escalate_with_trigger(&working_decision, Some(&profile.l2_trigger)) {
@@ -2196,6 +2943,7 @@ async fn classify_text(
                     .await;
                 let l2_dec = if review.decision == "block"
                     && profile.downgrade_llm_block_to_review
+                    && active_strictness != Strictness::Strict
                     && !text_res.deterministic
                 {
                     "review".to_string()
@@ -2222,7 +2970,7 @@ async fn classify_text(
                         sha256: &text_hash,
                         profile: &profile.name,
                         policy_mode: profile.policy_mode,
-                        risk_score: text_res.risk_score,
+                        risk_score: combined_risk,
                         local_decision: &working_decision,
                         text_excerpt: Some(&excerpt),
                     })
@@ -2237,27 +2985,47 @@ async fn classify_text(
         }
     }
 
-    let (raw_decision, raw_action) = profile.resolve_action(
+    let (raw_decision, raw_action) = profile.resolve_action_with_strictness(
         &working_decision,
         trust,
-        text_res.risk_score,
+        combined_risk,
         true,
-        text_res.deterministic,
+        text_res.deterministic || ge.force_block,
+        active_strictness,
     );
-    let (final_decision, action_enum, should_enqueue) =
+    let (rp_decision, rp_action, rp_enqueue) =
         profile.apply_review_policy(raw_decision, raw_action, review_policy_override);
+    let (final_decision, action_enum, should_enqueue) =
+        PolicyProfile::apply_strictness_from_raw(
+            raw_decision,
+            rp_decision,
+            rp_action,
+            rp_enqueue,
+            active_strictness,
+        );
     let action = action_enum.as_str();
 
     let summary = json!({
         "hits_count": text_res.hits.len(),
         "suppressed_count": text_res.suppressed_hits.len(),
         "rules": text_res.hits.iter().map(|h| &h.rule).collect::<Vec<_>>(),
+        "guard_top": ge.guard.as_ref().map(|g| &g.top_code),
+        "guard_unsafe_prob": ge.guard.as_ref().map(|g| g.unsafe_prob),
+        "injection_prob": ge.injection.as_ref().map(|i| i.injection_prob),
         "recent_dup_count": recent_dups,
+        "raw_decision": raw_decision,
+        "strictness": active_strictness.as_str(),
         "review_policy": active_review_policy.as_str(),
     });
     let audit_id = if dry_run {
         None
     } else {
+        let model_name = match (ge.guard.is_some(), ge.injection.is_some()) {
+            (true, true) => "ac+regex+yufeng+pi",
+            (true, false) => "ac+regex+yufeng",
+            (false, true) => "ac+regex+pi",
+            (false, false) => "aho-corasick+regex",
+        };
         let aid = state
             .store
             .insert_audit(NewAuditLog {
@@ -2268,10 +3036,10 @@ async fn classify_text(
                 trust_level: trust.as_str(),
                 decision: final_decision,
                 action,
-                l1_decision: Some(&text_res.decision),
-                risk_score: text_res.risk_score,
+                l1_decision: Some(&l1_combined_decision),
+                risk_score: combined_risk,
                 stage: &stage,
-                model: Some("aho-corasick+regex"),
+                model: Some(model_name),
                 cloud_request_id: cloud_request_id.as_deref(),
                 summary_json: &summary.to_string(),
                 project_id,
@@ -2280,16 +3048,29 @@ async fn classify_text(
             })
             .await
             .ok();
+        if let Some(id) = aid {
+            job.set_audit_id(id);
+        }
         aid
     };
 
     let enqueue = if should_enqueue && !dry_run {
-        let reason = text_res
+        let mut r_parts: Vec<String> = text_res
             .hits
             .iter()
             .map(|h| format!("{}:{}", h.rule, h.snippet))
-            .collect::<Vec<_>>()
-            .join(", ");
+            .collect();
+        if let Some(ref gr) = ge.guard {
+            if gr.decision != "pass" {
+                r_parts.push(format!("护栏:{} ({:.0}%)", gr.top_label_zh, gr.unsafe_prob * 100.0));
+            }
+        }
+        if let Some(ref ir) = ge.injection {
+            if ir.decision != "pass" {
+                r_parts.push(format!("注入:{:.0}%", ir.injection_prob * 100.0));
+            }
+        }
+        let reason = r_parts.join(", ");
         let out = state
             .store
             .enqueue_review_with_sla(
@@ -2299,7 +3080,7 @@ async fn classify_text(
                 None,
                 &profile.name,
                 trust.as_str(),
-                text_res.risk_score,
+                combined_risk,
                 &reason,
                 profile.review_sla_secs,
                 profile.review_timeout_action.as_str(),
@@ -2314,15 +3095,17 @@ async fn classify_text(
         None
     };
 
-    job.finish_ok(&stage, final_decision, action, text_res.risk_score);
+    job.finish_ok(&stage, final_decision, action, combined_risk);
 
     Ok(Json(json!({
         "decision": final_decision,
+        "raw_decision": raw_decision,
+        "strictness": active_strictness.as_str(),
         "action": action,
         "dry_run": dry_run,
         "review_policy": active_review_policy.as_str(),
-        "l1_decision": text_res.decision,
-        "risk_score": text_res.risk_score,
+        "l1_decision": l1_combined_decision,
+        "risk_score": combined_risk,
         "deterministic": text_res.deterministic,
         "stage": stage,
         "normalized_text": text_res.normalized_text,
@@ -2331,6 +3114,8 @@ async fn classify_text(
         "recent_dup_count": recent_dups,
         "hits": text_res.hits,
         "suppressed_hits": text_res.suppressed_hits,
+        "guard_result": ge.guard,
+        "injection_result": ge.injection,
         "l2_review": l2_review,
         "cloud_review": cloud_review,
         "profile": profile.name,
@@ -2410,11 +3195,13 @@ async fn classify_video(
     let mut profile_name: Option<String> = None;
     let mut trust_raw: Option<String> = None;
     let mut review_policy_raw: Option<String> = None;
+    let mut strictness_raw: Option<String> = None;
     let mut audit_mode_raw: Option<String> = None;
     let mut override_ocr: Option<bool> = None;
     let mut override_qr: Option<bool> = None;
     let mut override_subtitles: Option<bool> = None;
     let mut override_asr: Option<bool> = None;
+    let mut override_guard: Option<bool> = None;
     let mut override_ocr_frames: Option<usize> = None;
     let req_pid: Option<i64> = headers
         .get("x-project-id")
@@ -2437,6 +3224,9 @@ async fn classify_video(
             "review_policy" => {
                 review_policy_raw = Some(read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?);
             }
+            "strictness" => {
+                strictness_raw = Some(read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?);
+            }
             "audit_mode" => {
                 audit_mode_raw = Some(read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?);
             }
@@ -2447,6 +3237,10 @@ async fn classify_video(
             "use_qr" => {
                 let text = read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?;
                 override_qr = Some(parse_bool(&text, true));
+            }
+            "use_guard" => {
+                let text = read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?;
+                override_guard = Some(parse_bool(&text, true));
             }
             "use_subtitles" => {
                 let text = read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?;
@@ -2606,6 +3400,10 @@ async fn classify_video(
             })
             .await
             .ok();
+        let l0_review_policy = ReviewPolicy::from_opt_str(review_policy_raw.as_deref())
+            .unwrap_or(profile.review_policy);
+        let l0_strictness = Strictness::from_opt_str(strictness_raw.as_deref())
+            .unwrap_or(profile.strictness);
         return Ok(Json(json!({
             "average": {},
             "max": {},
@@ -2614,10 +3412,17 @@ async fn classify_video(
             "metadata": {},
             "risk_score": risk,
             "decision": decision,
+            "raw_decision": decision,
+            "l1_decision": decision,
+            "strictness": l0_strictness.as_str(),
+            "review_policy": l0_review_policy.as_str(),
             "action": action,
             "stage": stage,
             "sha256": sha256,
             "profile": profile.name,
+            "project_id": project_id,
+            "project_slug": project_slug,
+            "policy_mode": profile.policy_mode,
             "trust_level": trust.as_str(),
             "list_match": hit,
             "audit_id": audit_id,
@@ -2674,6 +3479,7 @@ async fn classify_video(
 
     let review_policy_override = ReviewPolicy::from_opt_str(review_policy_raw.as_deref());
     let active_review_policy = review_policy_override.unwrap_or(profile.review_policy);
+    let active_strictness = Strictness::from_opt_str(strictness_raw.as_deref()).unwrap_or(profile.strictness);
     let rt_vid = state.runtime.read().unwrap_or_else(|e| e.into_inner()).clone();
     let requested_audit_mode = AuditMode::from_opt_str(audit_mode_raw.as_deref()).unwrap_or(profile.audit_mode);
     let (active_audit_mode, vid_channels) = requested_audit_mode.resolve_channels(
@@ -2687,14 +3493,19 @@ async fn classify_video(
     let vid_do_qr = vid_channels.qr && rt_vid.qr_enabled;
     let vid_do_sub = vid_channels.subtitles;
     let vid_do_asr = vid_channels.asr && rt_vid.asr_enabled && state.asr.is_some();
+    let vid_do_guard = rt_vid.guard_enabled
+        && override_guard.or(profile.guard.enabled).unwrap_or(true)
+        && state.guard.is_some();
     let l1_decision = profile.effective_decision(result.risk_score, trust);
     let mut working_decision = l1_decision.to_string();
     let mut combined_risk = result.risk_score;
     let mut final_stage = "l1-video".to_string();
     let mut extra_reasons: Vec<String> = Vec::new();
+    let mut vid_force_block = false;
 
     // Channel 2: Multi-frame deduplicated hard-subtitle OCR + QR scan across timeline + visual peaks.
     let mut video_ocr_json: Option<Value> = None;
+    let mut pending_ocr_guard: Option<(String, String, f64, bool)> = None;
     let peak_t = result.top_k.first().map(|f| f.time).unwrap_or(0.0);
     if vid_do_ocr || vid_do_qr {
         let vpath = guard_arc.path.clone();
@@ -2755,16 +3566,17 @@ async fn classify_video(
                 );
                 text_dec = tres.decision;
                 text_risk = tres.risk_score;
-                if text_dec != "pass" {
-                    extra_reasons.push(format!(
-                        "多帧OCR/二维码命中 {} 项 (扫{}帧)",
-                        tres.hits.len(),
-                        multi.frames_scanned
-                    ));
+                let det_block = text_dec == "block" && tres.deterministic;
+                if det_block {
+                    vid_force_block = true;
+                }
+                if text_dec != "pass" && !tres.hits.is_empty() {
+                    extra_reasons.push(format!("多帧OCR/二维码命中 {} 项 (扫{}帧)", tres.hits.len(), multi.frames_scanned));
                     working_decision = escalate_decision(&working_decision, &text_dec).to_string();
                     combined_risk = combined_risk.max(text_risk);
                     final_stage = format!("{}+ocr", final_stage);
                 }
+                pending_ocr_guard = Some((multi.combined_text.clone(), text_dec.clone(), text_risk, det_block));
                 hits = tres.hits;
             }
             video_ocr_json = Some(json!({
@@ -2779,6 +3591,7 @@ async fn classify_video(
                 "text_decision": text_dec,
                 "text_risk_score": text_risk,
                 "hits": hits,
+                "guard_result": Value::Null,
                 "scan_ms": multi.scan_ms,
             }));
         }
@@ -2786,6 +3599,7 @@ async fn classify_video(
 
     // Channel 3: Embedded soft subtitle track (SRT / ASS / mov_text -> TextModerator, near-zero cost).
     let mut video_sub_json: Option<Value> = None;
+    let mut pending_sub_guard: Option<(String, String, f64, bool)> = None;
     let has_candidate_subs =
         !media_probe.probed_via_ffprobe || !media_probe.text_subtitle_streams().is_empty();
     if vid_do_sub && has_candidate_subs {
@@ -2812,12 +3626,17 @@ async fn classify_video(
                 );
                 text_dec = tres.decision;
                 text_risk = tres.risk_score;
-                if text_dec != "pass" {
+                let det_block = text_dec == "block" && tres.deterministic;
+                if det_block {
+                    vid_force_block = true;
+                }
+                if text_dec != "pass" && !tres.hits.is_empty() {
                     extra_reasons.push(format!("软字幕命中 {} 项", tres.hits.len()));
                     working_decision = escalate_decision(&working_decision, &text_dec).to_string();
                     combined_risk = combined_risk.max(text_risk);
                     final_stage = format!("{}+sub", final_stage);
                 }
+                pending_sub_guard = Some((sres.full_text.clone(), text_dec.clone(), text_risk, det_block));
                 hits = tres.hits;
             }
             // Match hit snippets back to cue timestamps for one-click seeking in UI.
@@ -2843,6 +3662,7 @@ async fn classify_video(
                 "text_decision": text_dec,
                 "text_risk_score": text_risk,
                 "hits": hits,
+                "guard_result": Value::Null,
                 "matched_times": matched_times,
             }));
         }
@@ -2850,6 +3670,7 @@ async fn classify_video(
 
     // Channel 4: Audio track ASR (Qwen3-ASR-0.6B, default cap 600s / 10 min).
     let mut video_audio_json: Option<Value> = None;
+    let mut pending_asr_guard: Option<(String, String, f64, bool)> = None;
     let has_candidate_audio = !media_probe.probed_via_ffprobe || media_probe.has_audio;
     if vid_do_asr && has_candidate_audio {
         if let Some(asr_engine) = state.asr.clone() {
@@ -2880,12 +3701,17 @@ async fn classify_video(
                     );
                     text_dec = tres.decision;
                     text_risk = tres.risk_score;
-                    if text_dec != "pass" {
+                    let det_block = text_dec == "block" && tres.deterministic;
+                    if det_block {
+                        vid_force_block = true;
+                    }
+                    if text_dec != "pass" && !tres.hits.is_empty() {
                         extra_reasons.push(format!("音轨ASR命中 {} 项", tres.hits.len()));
                         working_decision = escalate_decision(&working_decision, &text_dec).to_string();
                         combined_risk = combined_risk.max(text_risk);
                         final_stage = format!("{}+asr", final_stage);
                     }
+                    pending_asr_guard = Some((ares.transcript.clone(), text_dec.clone(), text_risk, det_block));
                     hits = tres.hits;
                 }
                 video_audio_json = Some(json!({
@@ -2898,17 +3724,70 @@ async fn classify_video(
                     "text_decision": text_dec,
                     "text_risk_score": text_risk,
                     "hits": hits,
+                    "guard_result": Value::Null,
                 }));
             }
         }
     }
 
+    // Release vision/ASR slot BEFORE invoking guard semaphores (prevents priority inversion).
     drop(_permit);
 
-    let (raw_decision, raw_action) =
-        profile.resolve_action(&working_decision, trust, combined_risk, false, false);
-    let (final_decision, action_enum, should_enqueue) =
+    if vid_do_guard {
+        for (channel_lbl, stage_tag, pending, target_json) in [
+            ("多帧OCR", "+ocr", pending_ocr_guard, &mut video_ocr_json),
+            ("软字幕", "+sub", pending_sub_guard, &mut video_sub_json),
+            ("音轨ASR", "+asr", pending_asr_guard, &mut video_audio_json),
+        ] {
+            let Some((txt, mut text_dec, mut text_risk, det_block)) = pending else {
+                continue;
+            };
+            if det_block || working_decision == "block" {
+                continue;
+            }
+            let ge = eval_text_guards(&state, &rt_vid, &profile, &txt, Some(true), Some(false), false).await;
+            vid_force_block |= ge.force_block;
+            if ge.decision != "pass" {
+                text_dec = escalate_decision(&text_dec, ge.decision).to_string();
+                text_risk = text_risk.max(ge.risk_score);
+                if let Some(ref gr) = ge.guard {
+                    extra_reasons.push(format!("{}护栏命中 {} ({:.0}%)", channel_lbl, gr.top_label_zh, gr.unsafe_prob * 100.0));
+                } else {
+                    extra_reasons.push(format!("{}护栏异常复核", channel_lbl));
+                }
+                working_decision = escalate_decision(&working_decision, &text_dec).to_string();
+                combined_risk = combined_risk.max(text_risk);
+                if !final_stage.contains(stage_tag) {
+                    final_stage = format!("{}{}", final_stage, stage_tag);
+                }
+                final_stage = format!("{}+guard", final_stage);
+            }
+            if let Some(Value::Object(ref mut obj)) = target_json {
+                obj.insert("text_decision".into(), json!(text_dec));
+                obj.insert("text_risk_score".into(), json!(text_risk));
+                obj.insert("guard_result".into(), json!(ge.guard));
+            }
+        }
+    }
+
+    let (raw_decision, raw_action) = profile.resolve_action_with_strictness(
+        &working_decision,
+        trust,
+        combined_risk,
+        false,
+        vid_force_block,
+        active_strictness,
+    );
+    let (rp_decision, rp_action, rp_enqueue) =
         profile.apply_review_policy(raw_decision, raw_action, review_policy_override);
+    let (final_decision, action_enum, should_enqueue) =
+        PolicyProfile::apply_strictness_from_raw(
+            raw_decision,
+            rp_decision,
+            rp_action,
+            rp_enqueue,
+            active_strictness,
+        );
     let action = action_enum.as_str();
 
     let audit_id = state
@@ -2931,6 +3810,8 @@ async fn classify_video(
                 "duration": result.metadata.duration,
                 "processed_frames": result.metadata.processed_frames,
                 "full_coverage": result.metadata.full_coverage,
+                "raw_decision": raw_decision,
+                "strictness": active_strictness.as_str(),
                 "review_policy": active_review_policy.as_str(),
                 "extra_reasons": extra_reasons,
             })
@@ -3007,6 +3888,8 @@ async fn classify_video(
         obj.insert("risk_score".into(), json!(combined_risk));
         obj.insert("l1_risk_score".into(), json!(result.risk_score));
         obj.insert("decision".into(), json!(final_decision));
+        obj.insert("raw_decision".into(), json!(raw_decision));
+        obj.insert("strictness".into(), json!(active_strictness.as_str()));
         obj.insert("action".into(), json!(action));
         obj.insert("review_policy".into(), json!(active_review_policy.as_str()));
         obj.insert("audit_mode".into(), json!(active_audit_mode.as_str()));
@@ -3016,6 +3899,7 @@ async fn classify_video(
             "qr": vid_do_qr,
             "subtitles": vid_do_sub,
             "asr": vid_do_asr,
+            "guard": vid_do_guard,
             "ocr_max_frames": vid_channels.ocr_max_frames,
         }));
         obj.insert("l1_decision".into(), json!(l1_decision));
@@ -3087,6 +3971,12 @@ async fn save_profile(
             .policies
             .save_profile(&profile)
             .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+        let ver = state
+            .store
+            .bump_config_version()
+            .await
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("递增 config_version 失败: {}", e)))?;
+        state.config_version.store(ver, Ordering::Relaxed);
     }
     Ok(Json(json!({
         "status": "ok",
@@ -3124,10 +4014,19 @@ async fn delete_profile(
         state.broadcast_config_change().await;
         d
     } else {
-        state
+        let d = state
             .policies
             .delete_profile(&name)
-            .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?
+            .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+        if d {
+            let ver = state
+                .store
+                .bump_config_version()
+                .await
+                .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("递增 config_version 失败: {}", e)))?;
+            state.config_version.store(ver, Ordering::Relaxed);
+        }
+        d
     };
     if !deleted {
         return Err(api_err(StatusCode::NOT_FOUND, format!("策略 '{}' 不存在", name)));
@@ -3847,6 +4746,16 @@ async fn health(
         "asr_backend": state.asr.as_ref().map(|a| a.backend_name()).unwrap_or("disabled"),
         "asr_threads": state.asr.as_ref().map(|a| a.threads()).unwrap_or(0),
         "asr_optimizations": state.asr.as_ref().map(|a| a.optimizations().to_vec()).unwrap_or_default(),
+        "guard_enabled": rt.guard_enabled,
+        "guard_ready": state.guard.is_some(),
+        "guard_model": state.guard.as_ref().map(|g| g.model_name().to_string()),
+        "guard_device": state.guard.as_ref().map(|g| g.device().to_string()),
+        "guard_providers": state.guard.as_ref().map(|g| g.providers().to_vec()).unwrap_or_default(),
+        "injection_enabled": rt.injection_enabled,
+        "injection_ready": state.injection.is_some(),
+        "injection_model": state.injection.as_ref().map(|i| i.model_name().to_string()),
+        "injection_device": state.injection.as_ref().map(|i| i.device().to_string()),
+        "injection_providers": state.injection.as_ref().map(|i| i.providers().to_vec()).unwrap_or_default(),
         "active_jobs": state.jobs.active_count(),
         "projects_count": projects_count,
         "users_count": users_count,
@@ -3908,9 +4817,12 @@ async fn classify_audio(
     let mut profile_name: Option<String> = None;
     let mut trust_raw: Option<String> = None;
     let mut review_policy_raw: Option<String> = None;
+    let mut strictness_raw: Option<String> = None;
     let mut language: Option<String> = None;
     let mut use_l2 = false;
     let mut use_cloud = true;
+    let mut use_guard: Option<bool> = None;
+    let mut use_injection: Option<bool> = None;
     let mut dry_run = false;
     let mut guard: Option<TempFileGuard> = None;
     let mut display_name = "audio".to_string();
@@ -3958,6 +4870,7 @@ async fn classify_audio(
             "profile" => profile_name = Some(read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?),
             "trust_level" => trust_raw = Some(read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?),
             "review_policy" => review_policy_raw = Some(read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?),
+            "strictness" => strictness_raw = Some(read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?),
             "language" => language = Some(read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?),
             "use_l2" => {
                 let v = read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?;
@@ -3966,6 +4879,14 @@ async fn classify_audio(
             "use_cloud" => {
                 let v = read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?;
                 use_cloud = !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no");
+            }
+            "use_guard" => {
+                let v = read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?;
+                use_guard = Some(parse_bool(&v, true));
+            }
+            "use_injection" => {
+                let v = read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?;
+                use_injection = Some(parse_bool(&v, false));
             }
             "dry_run" => {
                 let v = read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?;
@@ -3987,6 +4908,7 @@ async fn classify_audio(
     let trust = TrustLevel::from_opt_str(trust_raw.as_deref());
     let review_policy_override = ReviewPolicy::from_opt_str(review_policy_raw.as_deref());
     let active_review_policy = review_policy_override.unwrap_or(profile.review_policy);
+    let active_strictness = Strictness::from_opt_str(strictness_raw.as_deref()).unwrap_or(profile.strictness);
 
     let hash_path = guard_arc.path.clone();
     let sha256 = tokio::task::spawn_blocking(move || compute_sha256_file(&hash_path))
@@ -4050,6 +4972,10 @@ async fn classify_audio(
         job.finish_ok(stage, decision, action, risk);
         return Ok(Json(json!({
             "decision": decision,
+            "raw_decision": decision,
+            "strictness": active_strictness.as_str(),
+            "review_policy": active_review_policy.as_str(),
+            "l1_decision": decision,
             "action": action,
             "risk_score": risk,
             "stage": stage,
@@ -4097,12 +5023,22 @@ async fn classify_audio(
         job.finish_ok("asr-no-audio", "pass", profile.actions.pass.as_str(), 0.0);
         return Ok(Json(json!({
             "decision": "pass",
+            "raw_decision": "pass",
+            "strictness": active_strictness.as_str(),
+            "review_policy": active_review_policy.as_str(),
+            "l1_decision": "pass",
             "action": profile.actions.pass.as_str(),
             "risk_score": 0.0,
             "stage": "asr-no-audio",
             "has_audio": false,
             "transcript": "",
+            "guard_result": Value::Null,
+            "injection_result": Value::Null,
             "sha256": sha256,
+            "profile": profile.name,
+            "project_id": project_id,
+            "project_slug": project_slug,
+            "trust_level": trust.as_str(),
             "dry_run": dry_run,
             "elapsed_ms": ms_since(wall_start),
         })));
@@ -4118,9 +5054,42 @@ async fn classify_audio(
         0,
     );
     let mut working_decision = text_res.decision.clone();
+    let mut combined_risk = text_res.risk_score;
     let mut stage = "asr+text-rule".to_string();
     let mut l2_review = None;
     let mut cloud_review = None;
+
+    let ge = if text_res.decision == "block" && text_res.deterministic {
+        GuardEvalOutcome {
+            guard: None,
+            injection: None,
+            decision: "pass",
+            risk_score: 0.0,
+            escalated_tags: Vec::new(),
+            guard_failed: false,
+            injection_failed: false,
+            force_block: false,
+        }
+    } else {
+        eval_text_guards(
+            &state,
+            &rt_snap,
+            &profile,
+            &text_res.normalized_text,
+            use_guard,
+            use_injection,
+            false,
+        )
+        .await
+    };
+    if ge.decision != "pass" {
+        working_decision = escalate_decision(&working_decision, ge.decision).to_string();
+        combined_risk = combined_risk.max(ge.risk_score);
+        for t in &ge.escalated_tags {
+            stage = format!("{}+{}", stage, t);
+        }
+    }
+    let l1_combined_decision = working_decision.clone();
 
     if use_l2 && profile.l2_enabled && !ares.transcript.trim().is_empty() {
         if let Some(ref reviewer) = rt_snap.l2 {
@@ -4131,6 +5100,7 @@ async fn classify_audio(
                     .await;
                 let l2_dec = if review.decision == "block"
                     && profile.downgrade_llm_block_to_review
+                    && active_strictness != Strictness::Strict
                     && !text_res.deterministic
                 {
                     "review".to_string()
@@ -4157,7 +5127,7 @@ async fn classify_audio(
                         sha256: &sha256,
                         profile: &profile.name,
                         policy_mode: profile.policy_mode,
-                        risk_score: text_res.risk_score,
+                        risk_score: combined_risk,
                         local_decision: &working_decision,
                         text_excerpt: Some(&excerpt),
                     })
@@ -4172,15 +5142,24 @@ async fn classify_audio(
         }
     }
 
-    let (raw_decision, raw_action) = profile.resolve_action(
+    let (raw_decision, raw_action) = profile.resolve_action_with_strictness(
         &working_decision,
         trust,
-        text_res.risk_score,
+        combined_risk,
         true,
-        text_res.deterministic,
+        text_res.deterministic || ge.force_block,
+        active_strictness,
     );
-    let (final_decision, action_enum, should_enqueue) =
+    let (rp_decision, rp_action, rp_enqueue) =
         profile.apply_review_policy(raw_decision, raw_action, review_policy_override);
+    let (final_decision, action_enum, should_enqueue) =
+        PolicyProfile::apply_strictness_from_raw(
+            raw_decision,
+            rp_decision,
+            rp_action,
+            rp_enqueue,
+            active_strictness,
+        );
     let action = action_enum.as_str();
 
     let audit_id = if dry_run {
@@ -4196,8 +5175,8 @@ async fn classify_audio(
                 trust_level: trust.as_str(),
                 decision: final_decision,
                 action,
-                l1_decision: Some(&text_res.decision),
-                risk_score: text_res.risk_score,
+                l1_decision: Some(&l1_combined_decision),
+                risk_score: combined_risk,
                 stage: &stage,
                 model: Some(&ares.backend),
                 cloud_request_id: cloud_request_id.as_deref(),
@@ -4206,7 +5185,11 @@ async fn classify_audio(
                     "duration_secs": ares.duration_secs,
                     "language": ares.language,
                     "hits_count": text_res.hits.len(),
+                    "guard_top": ge.guard.as_ref().map(|g| &g.top_code),
+                    "guard_unsafe_prob": ge.guard.as_ref().map(|g| g.unsafe_prob),
                     "asr_rtf": ares.rtf,
+                    "raw_decision": raw_decision,
+                    "strictness": active_strictness.as_str(),
                     "review_policy": active_review_policy.as_str(),
                 })
                 .to_string(),
@@ -4223,13 +5206,23 @@ async fn classify_audio(
     };
 
     let enqueue = if should_enqueue && !dry_run {
-        let reason = text_res
+        let mut r_parts: Vec<String> = text_res
             .hits
             .iter()
             .take(4)
             .map(|h| format!("{}:{}", h.rule, h.snippet))
-            .collect::<Vec<_>>()
-            .join(", ");
+            .collect();
+        if let Some(ref gr) = ge.guard {
+            if gr.decision != "pass" {
+                r_parts.push(format!("护栏:{} ({:.0}%)", gr.top_label_zh, gr.unsafe_prob * 100.0));
+            }
+        }
+        if let Some(ref ir) = ge.injection {
+            if ir.decision != "pass" {
+                r_parts.push(format!("注入:{:.0}%", ir.injection_prob * 100.0));
+            }
+        }
+        let reason = r_parts.join(", ");
         let out = state
             .store
             .enqueue_review_with_sla(
@@ -4239,7 +5232,7 @@ async fn classify_audio(
                 None,
                 &profile.name,
                 trust.as_str(),
-                text_res.risk_score,
+                combined_risk,
                 &format!("音频ASR · {}", reason),
                 profile.review_sla_secs,
                 profile.review_timeout_action.as_str(),
@@ -4254,14 +5247,16 @@ async fn classify_audio(
         None
     };
 
-    job.finish_ok(&stage, final_decision, action, text_res.risk_score);
+    job.finish_ok(&stage, final_decision, action, combined_risk);
 
     Ok(Json(json!({
         "decision": final_decision,
+        "raw_decision": raw_decision,
+        "strictness": active_strictness.as_str(),
         "action": action,
         "review_policy": active_review_policy.as_str(),
-        "l1_decision": text_res.decision,
-        "risk_score": text_res.risk_score,
+        "l1_decision": l1_combined_decision,
+        "risk_score": combined_risk,
         "stage": stage,
         "dry_run": dry_run,
         "sha256": sha256,
@@ -4278,6 +5273,8 @@ async fn classify_audio(
         "asr_optimizations": ares.optimizations,
         "hits": text_res.hits,
         "suppressed_hits": text_res.suppressed_hits,
+        "guard_result": ge.guard,
+        "injection_result": ge.injection,
         "l2_review": l2_review,
         "cloud_review": cloud_review,
         "profile": profile.name,

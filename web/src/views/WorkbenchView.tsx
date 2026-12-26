@@ -17,6 +17,7 @@ import {
 } from "../lib/format";
 import { IconCopy, IconFolder, IconTrash, IconUpload } from "../components/Icons";
 import { ReviewMetaBadges, RiskGauge } from "../components/RiskGauge";
+import { CompactGuardSummary } from "../components/GuardPanel";
 
 function isVideoFile(f: File): boolean {
   return f.type.startsWith("video/") || /\.(mp4|mov|mkv|webm|avi|m4v|flv)$/i.test(f.name);
@@ -325,6 +326,8 @@ function OcrQrBlock({
       {!qrs.length && !ocrText && !hits.length && (
         <div style={{ fontSize: 11.5, color: "var(--text-3)" }}>未检出画面文字或二维码</div>
       )}
+
+      {ocr.guard_result && <CompactGuardSummary guard={ocr.guard_result} />}
     </div>
   );
 }
@@ -387,6 +390,7 @@ function SubtitleBlock({
           </div>
         </>
       )}
+      {sub.guard_result && <CompactGuardSummary guard={sub.guard_result} />}
     </div>
   );
 }
@@ -449,6 +453,7 @@ function VideoAudioBlock({
           </div>
         </>
       )}
+      {audio.guard_result && <CompactGuardSummary guard={audio.guard_result} />}
     </div>
   );
 }
@@ -493,8 +498,10 @@ export function WorkbenchView() {
   const [auditMode, setAuditMode] = useState("");
   const [chOcr, setChOcr] = useState(true);
   const [chQr, setChQr] = useState(true);
+  const [chGuard, setChGuard] = useState(true);
   const [chSub, setChSub] = useState(true);
   const [chAsr, setChAsr] = useState(false);
+  const [strictness, setStrictness] = useState("");
   const [reviewPolicy, setReviewPolicy] = useState("");
   const [vidFps, setVidFps] = useState("0.5");
   const [vidMaxFrames, setVidMaxFrames] = useState("40");
@@ -504,6 +511,7 @@ export function WorkbenchView() {
   const currentProf = profiles.find((p) => p.name === activeProfile);
   const [slReview, setSlReview] = useState(0.25);
   const [slBlock, setSlBlock] = useState(0.75);
+  const [slDirty, setSlDirty] = useState(false);
 
   itemsRef.current = items;
 
@@ -511,19 +519,20 @@ export function WorkbenchView() {
     if (currentProf) {
       setSlReview(currentProf.thresholds.review);
       setSlBlock(currentProf.thresholds.block);
+      setSlDirty(false);
     }
   }, [currentProf?.name]);
 
   const effectiveDecision = useCallback(
     (it: WorkbenchItem): string => {
       if (!it.data) return "pass";
-      if (it.data.l2_review || it.data.list_match) return it.data.decision || "pass";
+      if (!slDirty || it.data.l2_review || it.data.list_match) return it.data.decision || "pass";
       const r = Number(it.data.risk_score ?? 0);
       if (r >= slBlock) return "block";
       if (r >= slReview) return "review";
       return "pass";
     },
-    [slReview, slBlock]
+    [slDirty, slReview, slBlock]
   );
 
   const captureKeyframes = useCallback(async (id: number, url: string, topK: VideoFrame[]) => {
@@ -592,8 +601,10 @@ export function WorkbenchView() {
     auditMode,
     chOcr,
     chQr,
+    chGuard,
     chSub,
     chAsr,
+    strictness,
     reviewPolicy,
     vidFps,
     vidMaxFrames,
@@ -609,8 +620,10 @@ export function WorkbenchView() {
     auditMode,
     chOcr,
     chQr,
+    chGuard,
     chSub,
     chAsr,
+    strictness,
     reviewPolicy,
     vidFps,
     vidMaxFrames,
@@ -638,11 +651,13 @@ export function WorkbenchView() {
       const fd = new FormData();
       fd.append("profile", o.activeProfile || "default");
       fd.append("trust_level", o.activeTrust || "normal");
+      if (o.strictness) fd.append("strictness", o.strictness);
       if (o.reviewPolicy) fd.append("review_policy", o.reviewPolicy);
       if (o.auditMode) fd.append("audit_mode", o.auditMode);
       if (o.auditMode === "custom") {
         fd.append("use_ocr", String(o.chOcr));
         fd.append("use_qr", String(o.chQr));
+        fd.append("use_guard", String(o.chGuard));
         if (it.kind === "vid") {
           fd.append("use_subtitles", String(o.chSub));
           fd.append("use_asr", String(o.chAsr));
@@ -879,20 +894,24 @@ export function WorkbenchView() {
       const payload = done.map((x) => ({
         filename: x.file.name,
         kind: x.kind,
-        decision: effectiveDecision(x),
+        decision: x.data?.decision || "pass",
         wall_ms: x.wallMs,
         ...x.data,
       }));
       downloadBlob(`nsfwrs-report-${ts}.json`, JSON.stringify(payload, null, 2), "application/json");
     } else {
-      const esc = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+      const esc = (v: unknown) => {
+        const s = String(v ?? "");
+        const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+        return `"${safe.replace(/"/g, '""')}"`;
+      };
       const rows = [
         ["filename", "kind", "decision", "action", "risk_score", "stage", "profile", "sha256", "elapsed_ms"].join(","),
         ...done.map((x) =>
           [
             esc(x.file.name),
             x.kind,
-            effectiveDecision(x),
+            x.data?.decision || "pass",
             esc(x.data?.action),
             Number(x.data?.risk_score ?? 0).toFixed(4),
             esc(x.data?.stage),
@@ -1302,10 +1321,21 @@ export function WorkbenchView() {
             <div className="switch-list" style={{ marginTop: 8, padding: "8px 10px", borderRadius: 8, background: "var(--bg-sub)", border: "1px solid var(--border)" }}>
               <label className="switch-row"><span>画面 OCR</span><span className="switch"><input type="checkbox" checked={chOcr} onChange={(e) => setChOcr(e.target.checked)} /><span className="switch-slider" /></span></label>
               <label className="switch-row"><span>二维码解码 (QR)</span><span className="switch"><input type="checkbox" checked={chQr} onChange={(e) => setChQr(e.target.checked)} /><span className="switch-slider" /></span></label>
+              <label className="switch-row"><span>语义护栏 (YuFeng)</span><span className="switch"><input type="checkbox" checked={chGuard} onChange={(e) => setChGuard(e.target.checked)} /><span className="switch-slider" /></span></label>
               <label className="switch-row"><span>内嵌软字幕 (视频)</span><span className="switch"><input type="checkbox" checked={chSub} onChange={(e) => setChSub(e.target.checked)} /><span className="switch-slider" /></span></label>
               <label className="switch-row"><span>音轨 ASR (视频)</span><span className="switch"><input type="checkbox" checked={chAsr} onChange={(e) => setChAsr(e.target.checked)} /><span className="switch-slider" /></span></label>
             </div>
           )}
+
+          <div className="field" style={{ marginTop: 10 }}>
+            <label>严格程度 (strictness)</label>
+            <select value={strictness} onChange={(e) => setStrictness(e.target.value)}>
+              <option value="">跟随策略 ({currentProf?.strictness || "standard"})</option>
+              <option value="lenient">宽松 (lenient · 灰区直接放行)</option>
+              <option value="standard">标准 (standard · 保留灰区复核)</option>
+              <option value="strict">严格 (strict · 灰区直接拦截)</option>
+            </select>
+          </div>
 
           <div className="field" style={{ marginTop: 10 }}>
             <label>复核策略覆盖 (review_policy)</label>
@@ -1330,13 +1360,17 @@ export function WorkbenchView() {
         {/* Threshold Sliders */}
         <div className="insp-section">
           <div className="insp-head">
-            <span className="insp-label">实时阈值预览</span>
+            <span className="insp-label" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              实时阈值预览
+              {slDirty && <span className="badge review" style={{ fontSize: 10 }}>模拟预览</span>}
+            </span>
             <button
               type="button"
               className="btn ghost xs"
               onClick={() => {
                 setSlReview(currentProf?.thresholds.review ?? 0.25);
                 setSlBlock(currentProf?.thresholds.block ?? 0.75);
+                setSlDirty(false);
               }}
             >
               重置
@@ -1359,6 +1393,7 @@ export function WorkbenchView() {
                 onChange={(e) => {
                   const v = Number(e.target.value);
                   setSlReview(Math.min(v, slBlock - 0.01));
+                  setSlDirty(true);
                 }}
               />
             </div>
@@ -1378,11 +1413,12 @@ export function WorkbenchView() {
                 onChange={(e) => {
                   const v = Number(e.target.value);
                   setSlBlock(Math.max(v, slReview + 0.01));
+                  setSlDirty(true);
                 }}
               />
             </div>
           </div>
-          <div className="hint-note">拖动滑块实时重算队列分布；存在 L2 复判结论时优先遵循 L2。</div>
+          <div className="hint-note">默认显示服务端真实判定（含 strictness/review_policy）；拖动滑块仅做模拟预览（不影响导出结果）。</div>
         </div>
       </aside>
     </div>

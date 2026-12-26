@@ -75,6 +75,19 @@ Host: DGX Spark (`aarch64` / `20 vCPU` / GB10 CUDA 13). Images exclude model wei
 | Audio ASR (`0.6B`, CPU in both) | `618.8 ms` (`1.62 QPS`) | `622.7 ms` (`1.57 QPS`) | `1.0×` |
 | Text rules `c=16` | `1,953 QPS` | `1,999 QPS` | `1.0×` |
 
+## Text Safety Guard Benchmarks (DGX Spark GB10, `risk_logsumexp`)
+
+With `YuFeng-XGuard-Reason-0.6B` exported using `output_mode: "risk_logsumexp"` (29 risk logits + full-vocab `logsumexp` = `120 B` FP32) and `prompt-injection-guard-cjk-small` defaulting to INT8 (`model_quantized.onnx`) on CPU:
+
+| Metric | Before | Current (`v0.3.0`) | Notes |
+| --- | :---: | :---: | --- |
+| `YuFeng-0.6B` single forward (CUDA FP16) | `17.67 ms` | **`15.54 ms`** | `120 B` GPU→CPU transfer (-12%) |
+| `PI-CJK` inference (CPU, 229 MB INT8 vs 563 MB FP32) | `14.03 ms` (FP32) | `18.15 ms` (INT8) | ARM64 lacks VNNI; saves ~`333 MB` RAM (`NSFWRS_INJECTION_QUANTIZED=0` forces FP32) |
+| `/v2/classify-guard` `default` parallel avg | — | **`20.51 ms`** (p95 `22.23 ms`) | `YuFeng` + `PI-CJK` in parallel |
+| `/v2/classify-guard` `medical` cached policy avg | — | **`17.62 ms`** | Reuses cached prefix token IDs |
+| Container RAM (`nsfwrs:cuda13`, guards enabled) | `4.164 GiB` | **`3.898 GiB`** | `-266 MiB` (GB10 unified memory) |
+| 24-way concurrent burst + `/health` | — | **`24/24 OK`** | `/health` stayed at `12.8 ms` (dedicated guard permits) |
+
 ## Sizing Guidance
 
 1. **High-concurrency vision / heavy video / local L2 VLM**: Use `nsfwrs:cuda13` on GPU nodes (**8.8×** vision QPS at `c=8`, **5.5×** faster video vision).

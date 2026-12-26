@@ -27,17 +27,25 @@ nsfwrs --offline --web --host 0.0.0.0 --port 18080
 
 | Endpoint | Parameters |
 | --- | --- |
-| `POST /v2/classify` | Image (multipart): `image`, `profile?`, `trust_level?`, `review_policy?`, `audit_mode?`, `tile?`, `use_ocr?`, `use_qr?`, `use_l2?`, `use_cache?`, `use_cloud?` |
-| `POST /v2/classify-text` | Text (JSON): `{ text, profile?, trust_level?, review_policy?, use_l2?, use_cloud? }` |
-| `POST /v2/classify-audio` | Audio (multipart): `file`/`audio`, `profile?`, `language?`, `review_policy?`, `use_l2?`, `use_cloud?` |
-| `POST /classify-video` | Video (multipart): `video`, `profile?`, `audit_mode?`, `use_ocr?`, `use_qr?`, `use_subtitles?`, `use_asr?`, `fps?`, `max_frames?`, `scene_threshold?`, `keyframes_only?`, `batch_size?`, `top_k?` |
+| `POST /v2/classify` | Image (multipart): `image`, `profile?`, `trust_level?`, `strictness?`, `review_policy?`, `audit_mode?`, `tile?`, `use_ocr?`, `use_qr?`, `use_guard?`, `use_l2?`, `use_cache?`, `use_cloud?` |
+| `POST /v2/classify-text` | Text (JSON): `{ text, profile?, trust_level?, strictness?, review_policy?, use_guard?, use_injection?, use_l2?, use_cloud?, dry_run? }` |
+| `POST /v2/classify-guard` | Semantic safety & prompt injection guard (JSON, `256 KB` body limit): `{ text, profile?, trust_level?, strictness?, review_policy?, use_guard?, use_injection?, dry_run? }`; explicit `use_guard=false, use_injection=false` returns `200` (`stage: "guard-skipped"`), while globally disabled or failing engines fail closed with `503` (unless the other engine already returned `block`) |
+| `POST /v2/classify-audio` | Audio (multipart): `file`/`audio`, `profile?`, `trust_level?`, `strictness?`, `language?`, `review_policy?`, `use_guard?`, `use_injection?`, `use_l2?`, `use_cloud?`, `dry_run?` |
+| `POST /classify-video` | Video (multipart): `video`, `profile?`, `trust_level?`, `strictness?`, `review_policy?`, `audit_mode?`, `use_ocr?`, `use_qr?`, `use_guard?`, `use_subtitles?`, `use_asr?`, `fps?`, `max_frames?`, `scene_threshold?`, `keyframes_only?`, `batch_size?`, `top_k?` |
 | `POST /classify`, `POST /classify-many` | Legacy endpoints (`/classify-many` capped at 32 images) |
+
+- **`strictness` (unified across all 5 moderation endpoints)**: Controls the final `decision` (responses also preserve `raw_decision` and `strictness`):
+  - `lenient`: Only explicit violations block; gray-zone `review` resolves to `pass`.
+  - `standard` (default): Preserves `pass` / `review` / `block` per profile and `review_policy`.
+  - `strict`: Gray-zone `review` resolves to `block`, and auto-downgrades are disabled.
+- **Guard fail-closed & non-downgrade**: Global kill-switches cannot be bypassed via `use_guard=true`; truncated inputs that evaluate to `pass` escalate to `review`; `block_codes` hits (`force_block_code`) cannot be downgraded by `trusted_block_to_review` or `lenient`.
 
 ## Policies, Wordlists & Review Policy
 
 - **Endpoints**: `GET/PUT/DELETE /v2/profiles`, `GET/PUT/DELETE /v2/wordlists`, `POST /v2/admin/reload`.
 - **7 built-in profiles** (`config/profiles/*.json`): `default`, `all_in_one`, `ecommerce`, `anime`, `gaming`, `medical`, `strict_public`.
 - **8 built-in sample packs** (`config/wordlists/*.txt`): `common`, `contraband`, `ecommerce`, `fraud`, `gaming`, `harassment`, `medical`, `politics`. Mount production/compliance wordlists via `NSFWRS_WORDLIST_DIR`.
+- **Per-profile guard config (`profile.guard`)**: Override `enabled`, `review_threshold`, `block_threshold`, `injection_enabled`, `injection_review_threshold`, `injection_block_threshold`, `ignore_codes` (tolerated risk codes folded back into safe probability), `block_codes` (escalated to `block` at the review threshold), and `policy_prompt` (dynamic policy text, max 2000 bytes; `ignore_codes` and `block_codes` must be disjoint and exclude `"sec"`).
 - **`review_policy`**:
   - `flag_only` (default): Stateless; returns immediately with `review` flags for upstream apps.
   - `sync_pass` / `sync_block`: Synchronously collapses gray-zone decisions.

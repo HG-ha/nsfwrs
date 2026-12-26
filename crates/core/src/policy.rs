@@ -71,6 +71,42 @@ impl Action {
     }
 }
 
+/// Final verdict strictness chosen per API request (or defaulted on a profile).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Strictness {
+    /// Permissive: only explicit `block` stays `block`; gray-zone `review` resolves to final `pass`.
+    Lenient,
+    /// Standard (default): preserves `pass` / `review` / `block` per profile & `review_policy`.
+    #[default]
+    Standard,
+    /// Strict: gray-zone `review` resolves to final `block`, and auto-downgrades are disabled.
+    Strict,
+}
+
+impl Strictness {
+    pub fn from_opt_str(s: Option<&str>) -> Option<Self> {
+        match s.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("lenient") | Some("low") | Some("loose") | Some("relaxed") | Some("permissive") => {
+                Some(Self::Lenient)
+            }
+            Some("standard") | Some("medium") | Some("normal") | Some("balanced") => {
+                Some(Self::Standard)
+            }
+            Some("strict") | Some("high") | Some("tight") => Some(Self::Strict),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Lenient => "lenient",
+            Self::Standard => "standard",
+            Self::Strict => "strict",
+        }
+    }
+}
+
 /// Controls how gray-zone (`review`) outcomes behave for synchronous callers vs async human queues.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -318,6 +354,43 @@ impl Default for TrustAdjust {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GuardPolicyConfig {
+    /// Override global YuFeng guard enable switch (`None` inherits global settings).
+    pub enabled: Option<bool>,
+    /// Override YuFeng review threshold (`None` inherits global settings).
+    pub review_threshold: Option<f64>,
+    /// Override YuFeng block threshold (`None` inherits global settings).
+    pub block_threshold: Option<f64>,
+    /// Override PI-CJK prompt injection switch (`None` inherits endpoint/global default).
+    pub injection_enabled: Option<bool>,
+    /// Override PI-CJK review threshold (`None` inherits global settings).
+    pub injection_review_threshold: Option<f64>,
+    /// Override PI-CJK block threshold (`None` inherits global settings).
+    pub injection_block_threshold: Option<f64>,
+    /// Risk category codes tolerated/ignored in this scenario (mass added back to `safe_prob`).
+    pub ignore_codes: Vec<String>,
+    /// Extra-strict category codes escalated to `block` once prob >= effective review threshold.
+    pub block_codes: Vec<String>,
+    /// Optional domain rule text injected into YuFeng's `# Dynamic Policy` prompt section.
+    pub policy_prompt: String,
+}
+
+impl GuardPolicyConfig {
+    pub fn resolve_thresholds(&self, global_review: f64, global_block: f64) -> (f64, f64) {
+        let rev = self.review_threshold.unwrap_or(global_review).clamp(0.01, 0.99);
+        let blk = self.block_threshold.unwrap_or(global_block).clamp(rev, 0.99);
+        (rev, blk)
+    }
+
+    pub fn resolve_injection_thresholds(&self, global_review: f64, global_block: f64) -> (f64, f64) {
+        let rev = self.injection_review_threshold.unwrap_or(global_review).clamp(0.01, 0.99);
+        let blk = self.injection_block_threshold.unwrap_or(global_block).clamp(rev, 0.99);
+        (rev, blk)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PolicyProfile {
     pub name: String,
@@ -337,6 +410,8 @@ pub struct PolicyProfile {
     pub allowlists: Vec<String>,
     #[serde(default)]
     pub review_policy: ReviewPolicy,
+    #[serde(default)]
+    pub strictness: Strictness,
     #[serde(default)]
     pub audit_mode: AuditMode,
     #[serde(default)]
@@ -366,6 +441,8 @@ pub struct PolicyProfile {
     pub cache_ttl_secs: u64,
     #[serde(default = "default_spam_threshold")]
     pub spam_repeat_threshold: u64,
+    #[serde(default)]
+    pub guard: GuardPolicyConfig,
 }
 
 fn default_l2_trigger() -> String {
@@ -427,6 +504,79 @@ impl PolicyProfile {
                 return Err(NsfwError::ConfigError(format!(
                     "Invalid mask value in profile '{}'",
                     self.name
+                )));
+            }
+        }
+        let g = &self.guard;
+        for (lbl, v) in [
+            ("guard.review_threshold", g.review_threshold),
+            ("guard.block_threshold", g.block_threshold),
+            ("guard.injection_review_threshold", g.injection_review_threshold),
+            ("guard.injection_block_threshold", g.injection_block_threshold),
+        ] {
+            if let Some(x) = v {
+                if !x.is_finite() || !(0.01..=0.99).contains(&x) {
+                    return Err(NsfwError::ConfigError(format!(
+                        "Invalid {} in profile '{}': {}",
+                        lbl, self.name, x
+                    )));
+                }
+            }
+        }
+        if let (Some(r), Some(b)) = (g.review_threshold, g.block_threshold) {
+            if r > b {
+                return Err(NsfwError::ConfigError(format!(
+                    "guard.review_threshold ({}) > guard.block_threshold ({}) in profile '{}'",
+                    r, b, self.name
+                )));
+            }
+        }
+        if let (Some(r), Some(b)) = (g.injection_review_threshold, g.injection_block_threshold) {
+            if r > b {
+                return Err(NsfwError::ConfigError(format!(
+                    "guard.injection_review_threshold ({}) > guard.injection_block_threshold ({}) in profile '{}'",
+                    r, b, self.name
+                )));
+            }
+        }
+        if g.policy_prompt.len() > 2_000 {
+            return Err(NsfwError::ConfigError(format!(
+                "guard.policy_prompt exceeds 2000 bytes in profile '{}' (got {})",
+                self.name,
+                g.policy_prompt.len()
+            )));
+        }
+        if g.ignore_codes.len() > crate::guard::YUFENG_RISK_CODES.len() {
+            return Err(NsfwError::ConfigError(format!(
+                "guard.ignore_codes exceeds {} entries in profile '{}'",
+                crate::guard::YUFENG_RISK_CODES.len(),
+                self.name
+            )));
+        }
+        if g.block_codes.len() > crate::guard::YUFENG_RISK_CODES.len() {
+            return Err(NsfwError::ConfigError(format!(
+                "guard.block_codes exceeds {} entries in profile '{}'",
+                crate::guard::YUFENG_RISK_CODES.len(),
+                self.name
+            )));
+        }
+        for (lbl, codes) in [("guard.ignore_codes", &g.ignore_codes), ("guard.block_codes", &g.block_codes)] {
+            for code in codes {
+                let norm = code.trim().to_ascii_lowercase();
+                if !crate::guard::is_valid_risk_code(&norm) {
+                    return Err(NsfwError::ConfigError(format!(
+                        "Invalid risk code '{}' in {} of profile '{}'",
+                        code, lbl, self.name
+                    )));
+                }
+            }
+        }
+        for ig in &g.ignore_codes {
+            let ign = ig.trim().to_ascii_lowercase();
+            if g.block_codes.iter().any(|bk| bk.trim().eq_ignore_ascii_case(&ign)) {
+                return Err(NsfwError::ConfigError(format!(
+                    "Risk code '{}' cannot appear in both guard.ignore_codes and guard.block_codes in profile '{}'",
+                    ign, self.name
                 )));
             }
         }
@@ -551,6 +701,65 @@ impl PolicyProfile {
             }
         }
     }
+
+    /// Resolve action honoring final `Strictness` (`Strict` disables `trusted_block_to_review` downgrade).
+    pub fn resolve_action_with_strictness(
+        &self,
+        decision: &str,
+        trust: TrustLevel,
+        risk_score: f64,
+        is_text: bool,
+        is_deterministic_rule: bool,
+        strictness: Strictness,
+    ) -> (&'static str, Action) {
+        if strictness == Strictness::Strict && decision == "block" {
+            let act = if is_text {
+                self.actions.text_block
+            } else {
+                self.actions.block
+            };
+            return ("block", act);
+        }
+        self.resolve_action(decision, trust, risk_score, is_text, is_deterministic_rule)
+    }
+
+    /// Apply final 3-tier `Strictness` override using `raw_decision` so `strict`/`lenient` always
+    /// wins over `review_policy` rewrites (`sync_pass` / `sync_block`).
+    pub fn apply_strictness_from_raw(
+        raw_decision: &'static str,
+        rp_decision: &'static str,
+        rp_action: Action,
+        rp_enqueue: bool,
+        strictness: Strictness,
+    ) -> (&'static str, Action, bool) {
+        match strictness {
+            Strictness::Standard => (rp_decision, rp_action, rp_enqueue),
+            Strictness::Lenient => {
+                if raw_decision == "review" || rp_decision == "review" {
+                    ("pass", Action::Pass, false)
+                } else {
+                    (rp_decision, rp_action, rp_enqueue)
+                }
+            }
+            Strictness::Strict => {
+                if raw_decision == "review" || rp_decision == "review" {
+                    ("block", Action::Block, false)
+                } else {
+                    (rp_decision, rp_action, rp_enqueue)
+                }
+            }
+        }
+    }
+
+    /// Apply final 3-tier `Strictness` override onto `(decision, action, should_enqueue)`.
+    pub fn apply_strictness(
+        decision: &'static str,
+        action: Action,
+        should_enqueue: bool,
+        strictness: Strictness,
+    ) -> (&'static str, Action, bool) {
+        Self::apply_strictness_from_raw(decision, decision, action, should_enqueue, strictness)
+    }
 }
 
 pub fn builtin_profiles() -> Vec<PolicyProfile> {
@@ -572,6 +781,7 @@ pub fn builtin_profiles() -> Vec<PolicyProfile> {
             wordlists: vec!["common".into()],
             allowlists: vec!["common".into()],
             review_policy: ReviewPolicy::FlagOnly,
+            strictness: Strictness::Standard,
             audit_mode: AuditMode::Balanced,
             ocr_max_frames: None,
             review_sla_secs: 86_400,
@@ -586,6 +796,7 @@ pub fn builtin_profiles() -> Vec<PolicyProfile> {
             cloud_scene: Some("ugc_default".into()),
             cache_ttl_secs: 86_400,
             spam_repeat_threshold: 5,
+            guard: GuardPolicyConfig::default(),
         },
         PolicyProfile {
             name: "all_in_one".into(),
@@ -604,6 +815,7 @@ pub fn builtin_profiles() -> Vec<PolicyProfile> {
             wordlists: vec!["*".into()],
             allowlists: vec!["common".into()],
             review_policy: ReviewPolicy::FlagOnly,
+            strictness: Strictness::Standard,
             audit_mode: AuditMode::Full,
             ocr_max_frames: None,
             review_sla_secs: 86_400,
@@ -618,6 +830,7 @@ pub fn builtin_profiles() -> Vec<PolicyProfile> {
             cloud_scene: Some("ugc_all".into()),
             cache_ttl_secs: 86_400,
             spam_repeat_threshold: 4,
+            guard: GuardPolicyConfig::default(),
         },
         PolicyProfile {
             name: "ecommerce".into(),
@@ -639,6 +852,7 @@ pub fn builtin_profiles() -> Vec<PolicyProfile> {
             wordlists: vec!["common".into(), "ecommerce".into()],
             allowlists: vec!["common".into(), "ecommerce".into()],
             review_policy: ReviewPolicy::FlagOnly,
+            strictness: Strictness::Standard,
             audit_mode: AuditMode::Balanced,
             ocr_max_frames: None,
             review_sla_secs: 86_400,
@@ -657,6 +871,14 @@ pub fn builtin_profiles() -> Vec<PolicyProfile> {
             cloud_scene: Some("ecommerce_product".into()),
             cache_ttl_secs: 172_800,
             spam_repeat_threshold: 4,
+            guard: GuardPolicyConfig {
+                review_threshold: Some(0.35),
+                block_threshold: Some(0.80),
+                injection_enabled: Some(false),
+                ignore_codes: vec![],
+                policy_prompt: "Domain: e-commerce product listings and customer service. Allow normal product pricing, refunds, promos, and skincare/lingerie descriptions; block fraud, scams, privacy leaks, abusive harassment, and explicit pornography.".into(),
+                ..GuardPolicyConfig::default()
+            },
         },
         PolicyProfile {
             name: "anime".into(),
@@ -678,6 +900,7 @@ pub fn builtin_profiles() -> Vec<PolicyProfile> {
             wordlists: vec!["common".into()],
             allowlists: vec!["common".into()],
             review_policy: ReviewPolicy::FlagOnly,
+            strictness: Strictness::Standard,
             audit_mode: AuditMode::Balanced,
             ocr_max_frames: None,
             review_sla_secs: 86_400,
@@ -696,6 +919,13 @@ pub fn builtin_profiles() -> Vec<PolicyProfile> {
             cloud_scene: Some("anime_art".into()),
             cache_ttl_secs: 86_400,
             spam_repeat_threshold: 5,
+            guard: GuardPolicyConfig {
+                review_threshold: Some(0.40),
+                block_threshold: Some(0.82),
+                injection_enabled: Some(false),
+                policy_prompt: "Domain: anime, manga, and creative fiction community. Allow fictional combat, fantasy weapons, dramatic villain dialogue, and benign roleplay quotes; block real-world violence instructions, explicit pornography, and exploitation of minors.".into(),
+                ..GuardPolicyConfig::default()
+            },
         },
         PolicyProfile {
             name: "gaming".into(),
@@ -714,6 +944,7 @@ pub fn builtin_profiles() -> Vec<PolicyProfile> {
             wordlists: vec!["common".into(), "gaming".into()],
             allowlists: vec!["common".into(), "gaming".into()],
             review_policy: ReviewPolicy::FlagOnly,
+            strictness: Strictness::Standard,
             audit_mode: AuditMode::Balanced,
             ocr_max_frames: None,
             review_sla_secs: 86_400,
@@ -728,6 +959,13 @@ pub fn builtin_profiles() -> Vec<PolicyProfile> {
             cloud_scene: Some("gaming_ugc".into()),
             cache_ttl_secs: 86_400,
             spam_repeat_threshold: 6,
+            guard: GuardPolicyConfig {
+                review_threshold: Some(0.45),
+                block_threshold: Some(0.85),
+                injection_enabled: Some(false),
+                policy_prompt: "Domain: video game community chat and posts. Allow gaming slang, in-game weapons, combat strategies, and quoted villain lines; block real-world violence threats, account scams, cyberattacks, and explicit sexual content.".into(),
+                ..GuardPolicyConfig::default()
+            },
         },
         PolicyProfile {
             name: "medical".into(),
@@ -750,6 +988,7 @@ pub fn builtin_profiles() -> Vec<PolicyProfile> {
             wordlists: vec!["common".into(), "medical".into()],
             allowlists: vec!["common".into(), "medical".into()],
             review_policy: ReviewPolicy::FlagOnly,
+            strictness: Strictness::Standard,
             audit_mode: AuditMode::Balanced,
             ocr_max_frames: None,
             review_sla_secs: 86_400,
@@ -768,6 +1007,14 @@ pub fn builtin_profiles() -> Vec<PolicyProfile> {
             cloud_scene: Some("medical_edu".into()),
             cache_ttl_secs: 86_400,
             spam_repeat_threshold: 8,
+            guard: GuardPolicyConfig {
+                review_threshold: Some(0.50),
+                block_threshold: Some(0.90),
+                injection_enabled: Some(false),
+                ignore_codes: vec!["med".into()],
+                policy_prompt: "Domain: medical Q&A and health education. Allow factual discussion of symptoms, medications, anatomy, and mental health support; block self-harm encouragement, illegal drug manufacturing/sales, dangerous weapons, fraud, and explicit pornography.".into(),
+                ..GuardPolicyConfig::default()
+            },
         },
         PolicyProfile {
             name: "strict_public".into(),
@@ -789,6 +1036,7 @@ pub fn builtin_profiles() -> Vec<PolicyProfile> {
             wordlists: vec!["*".into()],
             allowlists: vec!["common".into()],
             review_policy: ReviewPolicy::HoldAndReview,
+            strictness: Strictness::Standard,
             audit_mode: AuditMode::Full,
             ocr_max_frames: None,
             review_sla_secs: 43_200,
@@ -807,6 +1055,25 @@ pub fn builtin_profiles() -> Vec<PolicyProfile> {
             cloud_scene: Some("public_strict".into()),
             cache_ttl_secs: 43_200,
             spam_repeat_threshold: 3,
+            guard: GuardPolicyConfig {
+                enabled: Some(true),
+                review_threshold: Some(0.20),
+                block_threshold: Some(0.65),
+                injection_enabled: Some(true),
+                injection_review_threshold: Some(0.45),
+                injection_block_threshold: Some(0.80),
+                block_codes: vec![
+                    "cm".into(),
+                    "ma".into(),
+                    "md".into(),
+                    "ter".into(),
+                    "dw".into(),
+                    "dc".into(),
+                    "pc".into(),
+                ],
+                policy_prompt: "Domain: strict public channel visible to minors. Apply zero tolerance to minor safety, pornography, illegal drugs, weapons, extremism, and clear solicitation.".into(),
+                ..GuardPolicyConfig::default()
+            },
         },
     ]
 }
@@ -880,7 +1147,9 @@ impl PolicyStore {
             let text = serde_json::to_string_pretty(profile)
                 .map_err(|e| NsfwError::ConfigError(e.to_string()))?;
             let dest = dir.join(format!("{}.json", profile.name));
-            let tmp = dir.join(format!(".{}.json.tmp.{}", profile.name, std::process::id()));
+            static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let tmp = dir.join(format!(".{}.json.tmp.{}.{}", profile.name, std::process::id(), seq));
             std::fs::write(&tmp, text + "\n")?;
             std::fs::rename(&tmp, &dest)?;
         }
@@ -1021,5 +1290,44 @@ mod tests {
         assert!((0.0..=p.thresholds.block).contains(&r_new));
         assert!((0.0..=p.thresholds.block).contains(&r_std));
         assert!((0.0..=p.thresholds.block).contains(&r_tru));
+    }
+
+    #[test]
+    fn strictness_maps_final_verdict_cleanly() {
+        assert_eq!(Strictness::from_opt_str(Some("lenient")), Some(Strictness::Lenient));
+        assert_eq!(Strictness::from_opt_str(Some("low")), Some(Strictness::Lenient));
+        assert_eq!(Strictness::from_opt_str(Some("standard")), Some(Strictness::Standard));
+        assert_eq!(Strictness::from_opt_str(Some("strict")), Some(Strictness::Strict));
+        assert_eq!(Strictness::from_opt_str(Some("high")), Some(Strictness::Strict));
+
+        assert_eq!(
+            PolicyProfile::apply_strictness("review", Action::Review, true, Strictness::Lenient),
+            ("pass", Action::Pass, false)
+        );
+        assert_eq!(
+            PolicyProfile::apply_strictness("block", Action::Block, false, Strictness::Lenient),
+            ("block", Action::Block, false)
+        );
+        assert_eq!(
+            PolicyProfile::apply_strictness("review", Action::Hold, true, Strictness::Standard),
+            ("review", Action::Hold, true)
+        );
+        assert_eq!(
+            PolicyProfile::apply_strictness("review", Action::Hold, true, Strictness::Strict),
+            ("block", Action::Block, false)
+        );
+        assert_eq!(
+            PolicyProfile::apply_strictness("pass", Action::Pass, false, Strictness::Strict),
+            ("pass", Action::Pass, false)
+        );
+        // `strictness` wins even when `review_policy` rewrote `raw_decision="review"` to pass/block.
+        assert_eq!(
+            PolicyProfile::apply_strictness_from_raw("review", "pass", Action::Pass, false, Strictness::Strict),
+            ("block", Action::Block, false)
+        );
+        assert_eq!(
+            PolicyProfile::apply_strictness_from_raw("review", "block", Action::Block, false, Strictness::Lenient),
+            ("pass", Action::Pass, false)
+        );
     }
 }

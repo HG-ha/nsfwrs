@@ -60,13 +60,32 @@ function generateSnippet(
   }
   const jsonStr = JSON.stringify(sampleObj, null, 2);
 
+  const fileField =
+    path === "/v2/classify-audio"
+      ? "file"
+      : path === "/classify-video"
+        ? "video"
+        : path === "/classify-many"
+          ? "images"
+          : "image";
+  const sampleFile =
+    path === "/v2/classify-audio"
+      ? "sample.wav"
+      : path === "/classify-video"
+        ? "sample.mp4"
+        : "sample.jpg";
+  const includeProfile =
+    path === "/v2/classify" || path === "/v2/classify-audio" || path === "/classify-video";
+
   if (lang === "curl") {
     const lines = [`curl -X ${m} "${url}"`];
     if (!(Array.isArray(op.security) && op.security.length === 0)) {
       lines.push(`  -H "X-API-Key: $NSFWRS_API_KEY"`);
     }
     if (isMultipart) {
-      lines.push(`  -F "image=@sample.jpg" -F "profile=default"`);
+      lines.push(
+        `  -F "${fileField}=@${sampleFile}"${includeProfile ? ` -F "profile=default"` : ""}`
+      );
     } else if (isJson) {
       lines.push(`  -H "Content-Type: application/json"`);
       lines.push(`  -d '${JSON.stringify(sampleObj)}'`);
@@ -79,7 +98,8 @@ function generateSnippet(
         ? "{}"
         : '{"X-API-Key": os.environ["NSFWRS_API_KEY"]}';
     if (isMultipart) {
-      return `import os, requests\nresp = requests.${method.toLowerCase()}(\n    "${url}",\n    headers=${hdr},\n    files={"image": open("sample.jpg", "rb")},\n    data={"profile": "default"},\n)\nprint(resp.json())`;
+      const dataArg = includeProfile ? `,\n    data={"profile": "default"}` : "";
+      return `import os, requests\nresp = requests.${method.toLowerCase()}(\n    "${url}",\n    headers=${hdr},\n    files={"${fileField}": open("${sampleFile}", "rb")}${dataArg},\n)\nprint(resp.json())`;
     }
     if (isJson) {
       return `import os, requests\nresp = requests.${method.toLowerCase()}(\n    "${url}",\n    headers=${hdr},\n    json=${jsonStr},\n)\nprint(resp.json())`;
@@ -94,7 +114,8 @@ function generateSnippet(
     return `const res = await fetch("${url}", {\n  method: "${m}",\n  headers: { ...${hdr}, "Content-Type": "application/json" },\n  body: JSON.stringify(${jsonStr}),\n});\nconsole.log(await res.json());`;
   }
   if (isMultipart) {
-    return `const fd = new FormData();\nfd.append("image", file);\nfd.append("profile", "default");\nconst res = await fetch("${url}", { method: "${m}", headers: ${hdr}, body: fd });\nconsole.log(await res.json());`;
+    const profileLine = includeProfile ? `\nfd.append("profile", "default");` : "";
+    return `const fd = new FormData();\nfd.append("${fileField}", file);${profileLine}\nconst res = await fetch("${url}", { method: "${m}", headers: ${hdr}, body: fd });\nconsole.log(await res.json());`;
   }
   return `const res = await fetch("${url}", { method: "${m}", headers: ${hdr} });\nconsole.log(await res.json());`;
 }

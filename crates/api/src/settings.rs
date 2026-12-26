@@ -68,6 +68,24 @@ pub struct SystemSettings {
     pub asr_model_dir: String,
     #[serde(default = "default_asr_threads")]
     pub asr_threads: usize,
+
+    #[serde(default = "default_true")]
+    pub guard_enabled: bool,
+    #[serde(default = "default_guard_dir")]
+    pub guard_model_dir: String,
+    #[serde(default = "default_guard_review_threshold")]
+    pub guard_review_threshold: f64,
+    #[serde(default = "default_guard_block_threshold")]
+    pub guard_block_threshold: f64,
+
+    #[serde(default = "default_true")]
+    pub injection_enabled: bool,
+    #[serde(default = "default_injection_dir")]
+    pub injection_model_dir: String,
+    #[serde(default = "default_injection_review_threshold")]
+    pub injection_review_threshold: f64,
+    #[serde(default = "default_injection_block_threshold")]
+    pub injection_block_threshold: f64,
 }
 
 fn default_true() -> bool { true }
@@ -96,6 +114,41 @@ fn default_asr_dir() -> String {
 }
 fn default_asr_threads() -> usize {
     env_first(&["NSFWRS_ASR_THREADS"]).and_then(|v| v.parse().ok()).unwrap_or(8)
+}
+fn default_guard_dir() -> String {
+    env_first(&["NSFWRS_GUARD_DIR"]).unwrap_or_else(|| "/models/guard/yufeng-xguard-0.6b-onnx".into())
+}
+fn default_guard_review_threshold() -> f64 {
+    env_first(&["NSFWRS_GUARD_REVIEW_THRESHOLD"])
+        .and_then(|v| v.parse().ok())
+        .map(|v: f64| v.clamp(0.01, 0.99))
+        .unwrap_or(0.30)
+}
+fn default_guard_block_threshold() -> f64 {
+    env_first(&["NSFWRS_GUARD_BLOCK_THRESHOLD"])
+        .and_then(|v| v.parse().ok())
+        .map(|v: f64| v.clamp(0.01, 0.99))
+        .unwrap_or(0.75)
+}
+fn default_injection_dir() -> String {
+    env_first(&["NSFWRS_INJECTION_DIR"]).unwrap_or_else(|| "/models/guard/prompt-injection-cjk-small".into())
+}
+fn default_injection_review_threshold() -> f64 {
+    env_first(&["NSFWRS_INJECTION_REVIEW_THRESHOLD"])
+        .and_then(|v| v.parse().ok())
+        .map(|v: f64| v.clamp(0.01, 0.99))
+        .unwrap_or(0.55)
+}
+fn default_injection_block_threshold() -> f64 {
+    env_first(&["NSFWRS_INJECTION_BLOCK_THRESHOLD"])
+        .and_then(|v| v.parse().ok())
+        .map(|v: f64| v.clamp(0.01, 0.99))
+        .unwrap_or(0.90)
+}
+fn parse_env_bool(keys: &[&str], default: bool) -> bool {
+    env_first(keys)
+        .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
+        .unwrap_or(default)
 }
 
 impl SystemSettings {
@@ -153,6 +206,14 @@ impl SystemSettings {
             asr_enabled: env_first(&["NSFWRS_ASR_ENABLED"]).map(|v| v != "0" && !v.eq_ignore_ascii_case("false")).unwrap_or(true),
             asr_model_dir: default_asr_dir(),
             asr_threads: default_asr_threads(),
+            guard_enabled: parse_env_bool(&["NSFWRS_GUARD_ENABLED"], true),
+            guard_model_dir: default_guard_dir(),
+            guard_review_threshold: default_guard_review_threshold(),
+            guard_block_threshold: default_guard_block_threshold().max(default_guard_review_threshold()),
+            injection_enabled: parse_env_bool(&["NSFWRS_INJECTION_ENABLED"], true),
+            injection_model_dir: default_injection_dir(),
+            injection_review_threshold: default_injection_review_threshold(),
+            injection_block_threshold: default_injection_block_threshold().max(default_injection_review_threshold()),
         }
     }
 
@@ -194,6 +255,14 @@ impl SystemSettings {
             "asr_enabled": self.asr_enabled,
             "asr_model_dir": self.asr_model_dir,
             "asr_threads": self.asr_threads,
+            "guard_enabled": self.guard_enabled,
+            "guard_model_dir": self.guard_model_dir,
+            "guard_review_threshold": self.guard_review_threshold,
+            "guard_block_threshold": self.guard_block_threshold,
+            "injection_enabled": self.injection_enabled,
+            "injection_model_dir": self.injection_model_dir,
+            "injection_review_threshold": self.injection_review_threshold,
+            "injection_block_threshold": self.injection_block_threshold,
         })
     }
 }
@@ -210,6 +279,12 @@ pub(crate) struct RuntimeConfig {
     pub ocr_enabled: bool,
     pub qr_enabled: bool,
     pub asr_enabled: bool,
+    pub guard_enabled: bool,
+    pub guard_review_threshold: f64,
+    pub guard_block_threshold: f64,
+    pub injection_enabled: bool,
+    pub injection_review_threshold: f64,
+    pub injection_block_threshold: f64,
 }
 
 impl RuntimeConfig {
@@ -257,12 +332,22 @@ impl RuntimeConfig {
             Some(&settings.review_callback_token),
         )?;
 
+        let guard_rev = settings.guard_review_threshold.clamp(0.01, 0.99);
+        let guard_blk = settings.guard_block_threshold.clamp(guard_rev, 0.99);
+        let inj_rev = settings.injection_review_threshold.clamp(0.01, 0.99);
+        let inj_blk = settings.injection_block_threshold.clamp(inj_rev, 0.99);
         Ok(Self {
             retention_days: settings.audit_retention_days.clamp(1, 3650),
             require_auth: settings.require_auth,
             ocr_enabled: settings.ocr_enabled,
             qr_enabled: settings.qr_enabled,
             asr_enabled: settings.asr_enabled,
+            guard_enabled: settings.guard_enabled,
+            guard_review_threshold: guard_rev,
+            guard_block_threshold: guard_blk,
+            injection_enabled: settings.injection_enabled,
+            injection_review_threshold: inj_rev,
+            injection_block_threshold: inj_blk,
             settings,
             evidence,
             l2,
@@ -325,6 +410,14 @@ pub(crate) async fn get_settings(
             "asr_backend": state.asr.as_ref().map(|a| a.backend_name()).unwrap_or("disabled"),
             "asr_threads": state.asr.as_ref().map(|a| a.threads()).unwrap_or(0),
             "asr_optimizations": state.asr.as_ref().map(|a| a.optimizations().to_vec()).unwrap_or_default(),
+            "guard_ready": state.guard.is_some(),
+            "guard_model": state.guard.as_ref().map(|g| g.model_name().to_string()),
+            "guard_device": state.guard.as_ref().map(|g| g.device().to_string()),
+            "guard_providers": state.guard.as_ref().map(|g| g.providers().to_vec()).unwrap_or_default(),
+            "injection_ready": state.injection.is_some(),
+            "injection_model": state.injection.as_ref().map(|i| i.model_name().to_string()),
+            "injection_device": state.injection.as_ref().map(|i| i.device().to_string()),
+            "injection_providers": state.injection.as_ref().map(|i| i.providers().to_vec()).unwrap_or_default(),
         }
     })))
 }
@@ -370,6 +463,15 @@ pub(crate) struct SaveSettingsReq {
     asr_model_dir: Option<String>,
     asr_threads: Option<usize>,
 
+    guard_enabled: Option<bool>,
+    guard_model_dir: Option<String>,
+    guard_review_threshold: Option<f64>,
+    guard_block_threshold: Option<f64>,
+    injection_enabled: Option<bool>,
+    injection_model_dir: Option<String>,
+    injection_review_threshold: Option<f64>,
+    injection_block_threshold: Option<f64>,
+
     expected_config_version: Option<u64>,
 }
 
@@ -383,6 +485,31 @@ fn merge_secret(current: &str, incoming: Option<&str>, clear: bool) -> String {
     }
 }
 
+fn validate_model_dir_confinement(raw: &str, label: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let path = PathBuf::from(trimmed);
+    if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return Err(format!("{} 不能包含 '..' 路径跳转", label));
+    }
+    let root_raw = env_first(&["NSFWRS_MODELS_DIR"]).unwrap_or_else(|| "/models".into());
+    let root = PathBuf::from(root_raw.trim());
+    if let Ok(canon_root) = std::fs::canonicalize(&root) {
+        if path.exists() {
+            let canon_target = std::fs::canonicalize(&path)
+                .map_err(|e| format!("{} 路径解析失败: {}", label, e))?;
+            if !canon_target.starts_with(&canon_root) {
+                return Err(format!("{} 必须位于模型根目录 {:?} 下", label, canon_root));
+            }
+        } else if !path.starts_with(&root) && !path.starts_with(&canon_root) {
+            return Err(format!("{} 必须位于模型根目录 {:?} 下", label, canon_root));
+        }
+    }
+    Ok(trimmed.to_string())
+}
+
 pub(crate) async fn save_settings(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthContext>,
@@ -391,6 +518,7 @@ pub(crate) async fn save_settings(
     if !auth.is_admin() {
         return Err(api_err(StatusCode::FORBIDDEN, "仅管理员可修改系统设置"));
     }
+    let _settings_guard = state.settings_lock.lock().await;
     if let Some(expected) = req.expected_config_version {
         let current_ver = state
             .store
@@ -434,6 +562,47 @@ pub(crate) async fn save_settings(
         ));
     }
 
+    let g_rev = req.guard_review_threshold.unwrap_or(current.guard_review_threshold);
+    let g_blk = req.guard_block_threshold.unwrap_or(current.guard_block_threshold);
+    let i_rev = req.injection_review_threshold.unwrap_or(current.injection_review_threshold);
+    let i_blk = req.injection_block_threshold.unwrap_or(current.injection_block_threshold);
+    for (lbl, v) in [
+        ("guard_review_threshold", g_rev),
+        ("guard_block_threshold", g_blk),
+        ("injection_review_threshold", i_rev),
+        ("injection_block_threshold", i_blk),
+    ] {
+        if !v.is_finite() || !(0.01..=0.99).contains(&v) {
+            return Err(api_err(
+                StatusCode::BAD_REQUEST,
+                format!("{} 必须在 0.01–0.99 之间（当前 {}）", lbl, v),
+            ));
+        }
+    }
+    if g_rev > g_blk {
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            format!("guard_review_threshold ({}) 不能大于 guard_block_threshold ({})", g_rev, g_blk),
+        ));
+    }
+    if i_rev > i_blk {
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            format!("injection_review_threshold ({}) 不能大于 injection_block_threshold ({})", i_rev, i_blk),
+        ));
+    }
+
+    let next_guard_dir = match req.guard_model_dir {
+        Some(ref v) => validate_model_dir_confinement(v, "guard_model_dir")
+            .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?,
+        None => current.guard_model_dir,
+    };
+    let next_inj_dir = match req.injection_model_dir {
+        Some(ref v) => validate_model_dir_confinement(v, "injection_model_dir")
+            .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?,
+        None => current.injection_model_dir,
+    };
+
     let next = SystemSettings {
         evidence_backend: next_backend,
         evidence_local_dir: req.evidence_local_dir.unwrap_or(current.evidence_local_dir),
@@ -462,6 +631,14 @@ pub(crate) async fn save_settings(
         asr_enabled: req.asr_enabled.unwrap_or(current.asr_enabled),
         asr_model_dir: req.asr_model_dir.unwrap_or(current.asr_model_dir),
         asr_threads: req.asr_threads.unwrap_or(current.asr_threads).clamp(1, 32),
+        guard_enabled: req.guard_enabled.unwrap_or(current.guard_enabled),
+        guard_model_dir: next_guard_dir,
+        guard_review_threshold: g_rev,
+        guard_block_threshold: g_blk,
+        injection_enabled: req.injection_enabled.unwrap_or(current.injection_enabled),
+        injection_model_dir: next_inj_dir,
+        injection_review_threshold: i_rev,
+        injection_block_threshold: i_blk,
     };
 
     let built = RuntimeConfig::build(next.clone()).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
@@ -481,7 +658,12 @@ pub(crate) async fn save_settings(
     }
     if state.config_sync_db {
         state.broadcast_config_change().await;
-    } else if let Ok(ver) = state.store.bump_config_version().await {
+    } else {
+        let ver = state
+            .store
+            .bump_config_version()
+            .await
+            .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, format!("递增 config_version 失败: {}", e)))?;
         state
             .config_version
             .store(ver, std::sync::atomic::Ordering::Relaxed);

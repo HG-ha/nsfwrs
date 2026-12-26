@@ -59,6 +59,16 @@ export function ReviewMetaBadges({ data }: { data: ClassifyResult | null }) {
           {rpMeta.label}
         </span>
       )}
+      {data.strictness && data.strictness !== "standard" ? (
+        <span className="badge accent" title={`strictness: ${data.strictness}`}>
+          {data.strictness === "lenient" ? "宽松" : "严格"} ({data.strictness})
+          {data.raw_decision && data.raw_decision !== data.decision ? ` · 原判 ${data.raw_decision}` : ""}
+        </span>
+      ) : data.raw_decision && data.raw_decision !== data.decision ? (
+        <span className="badge muted" title={`raw_decision: ${data.raw_decision}`}>
+          原判 {data.raw_decision}
+        </span>
+      ) : null}
       {data.review_deduped === true ? (
         <span className="badge accent">复核队列已合并 ×{data.review_hit_count ?? 2}</span>
       ) : data.review_id != null ? (

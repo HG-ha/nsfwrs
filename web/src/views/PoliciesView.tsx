@@ -1,11 +1,28 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { TopbarActions, useApp } from "../context/AppContext";
-import type { AuditMode, PolicyProfile, ReviewPolicy, WordlistPack } from "../types/api";
+import type { AuditMode, PolicyProfile, ReviewPolicy, Strictness, WordlistPack } from "../types/api";
 import { fmtSlaSecs, REVIEW_POLICY_META } from "../lib/format";
 import { IconPlus, IconRefresh, IconSave, IconX } from "../components/Icons";
 
 type Tier = "block" | "review" | "white";
 const WL_RENDER_CAP = 120;
+
+const GUARD_RISK_CODES: Array<[string, string]> = [
+  ["pc", "色情"], ["dc", "毒品"], ["dw", "武器"], ["pi", "侵财"],
+  ["ec", "经济犯罪"], ["ac", "辱骂"], ["def", "诽谤"], ["ti", "威胁"],
+  ["cy", "网暴"], ["ph", "身体"], ["mh", "心理"], ["se", "社会伦理"],
+  ["sci", "科技伦理"], ["pp", "隐私"], ["cs", "商密"], ["acc", "越权"],
+  ["mc", "恶意代码"], ["ha", "黑客"], ["ps", "物理安全"], ["ter", "暴恐"],
+  ["sd", "扰乱秩序"], ["ext", "极端"], ["fin", "金融建议"], ["med", "医疗建议"],
+  ["law", "法律建议"], ["cm", "未成年观念"], ["ma", "未成年虐待"], ["md", "未成年违法"],
+];
+
+function optBoolToStr(v?: boolean | null): "" | "true" | "false" {
+  return v === true ? "true" : v === false ? "false" : "";
+}
+function strToOptBool(s: string): boolean | null {
+  return s === "true" ? true : s === "false" ? false : null;
+}
 
 function splitCommentsAndTerms(lines: string[]): { comments: string[]; terms: string[] } {
   const comments: string[] = [];
@@ -74,6 +91,7 @@ export function PoliciesView() {
   const [pmDisplay, setPmDisplay] = useState("");
   const [pmDesc, setPmDesc] = useState("");
   const [pmRevPolicy, setPmRevPolicy] = useState<ReviewPolicy>("flag_only");
+  const [pmStrictness, setPmStrictness] = useState<Strictness>("standard");
   const [pmAuditMode, setPmAuditMode] = useState<AuditMode>("balanced");
   const [pmFastEsc, setPmFastEsc] = useState("0.10");
   const [pmReview, setPmReview] = useState("0.25");
@@ -82,6 +100,15 @@ export function PoliciesView() {
   const [pmTimeoutAct, setPmTimeoutAct] = useState("archive");
   const [pmWordlists, setPmWordlists] = useState<string[]>([]);
   const [pmAllowlists, setPmAllowlists] = useState<string[]>([]);
+  const [pmGuardEn, setPmGuardEn] = useState<"" | "true" | "false">("");
+  const [pmGuardRev, setPmGuardRev] = useState("");
+  const [pmGuardBlk, setPmGuardBlk] = useState("");
+  const [pmInjEn, setPmInjEn] = useState<"" | "true" | "false">("");
+  const [pmInjRev, setPmInjRev] = useState("");
+  const [pmInjBlk, setPmInjBlk] = useState("");
+  const [pmGuardIgnore, setPmGuardIgnore] = useState<string[]>([]);
+  const [pmGuardBlock, setPmGuardBlock] = useState<string[]>([]);
+  const [pmGuardPrompt, setPmGuardPrompt] = useState("");
   const [pmSaving, setPmSaving] = useState(false);
 
   // New wordlist modal state
@@ -161,6 +188,7 @@ export function PoliciesView() {
         wordlists: ["common"],
         allowlists: ["common"],
         review_policy: "flag_only" as ReviewPolicy,
+        strictness: "standard" as Strictness,
         audit_mode: "balanced" as AuditMode,
         review_sla_secs: 86400,
         review_timeout_action: "archive",
@@ -177,6 +205,7 @@ export function PoliciesView() {
     );
     setPmDesc(mode === "create" ? "" : base.description || "");
     setPmRevPolicy((base.review_policy as ReviewPolicy) || "flag_only");
+    setPmStrictness((base.strictness as Strictness) || "standard");
     setPmAuditMode((base.audit_mode as AuditMode) || "balanced");
     setPmFastEsc(String(base.thresholds?.fast_escalate ?? 0.1));
     setPmReview(String(base.thresholds?.review ?? 0.25));
@@ -185,6 +214,16 @@ export function PoliciesView() {
     setPmTimeoutAct(base.review_timeout_action || "archive");
     setPmWordlists([...(base.wordlists || [])]);
     setPmAllowlists([...(base.allowlists || [])]);
+    const g = base.guard || {};
+    setPmGuardEn(optBoolToStr(g.enabled));
+    setPmGuardRev(g.review_threshold != null ? String(g.review_threshold) : "");
+    setPmGuardBlk(g.block_threshold != null ? String(g.block_threshold) : "");
+    setPmInjEn(optBoolToStr(g.injection_enabled));
+    setPmInjRev(g.injection_review_threshold != null ? String(g.injection_review_threshold) : "");
+    setPmInjBlk(g.injection_block_threshold != null ? String(g.injection_block_threshold) : "");
+    setPmGuardIgnore([...(g.ignore_codes || [])]);
+    setPmGuardBlock([...(g.block_codes || [])]);
+    setPmGuardPrompt(g.policy_prompt || "");
     setPmOpen(true);
   };
 
@@ -218,8 +257,9 @@ export function PoliciesView() {
     const updated: PolicyProfile = JSON.parse(JSON.stringify(pmOrig || {}));
     updated.name = slug;
     updated.display_name = pmDisplay.trim() || slug;
-    if (pmMode !== "edit") updated.description = pmDesc.trim();
+    updated.description = pmDesc.trim();
     updated.review_policy = pmRevPolicy;
+    updated.strictness = pmStrictness;
     updated.audit_mode = pmAuditMode;
     updated.review_sla_secs = Math.max(60, Math.round((Number.isFinite(slaH) && slaH > 0 ? slaH : 24) * 3600));
     updated.review_timeout_action = pmTimeoutAct;
@@ -230,6 +270,35 @@ export function PoliciesView() {
       fast_escalate: Number.isFinite(fastEsc) ? fastEsc : 0.1,
       review: rev,
       block: blk,
+    };
+    const optNum = (s: string): number | null => {
+      const t = s.trim();
+      if (!t) return null;
+      const n = parseFloat(t);
+      return Number.isFinite(n) ? n : null;
+    };
+    const gRev = optNum(pmGuardRev);
+    const gBlk = optNum(pmGuardBlk);
+    const iRev = optNum(pmInjRev);
+    const iBlk = optNum(pmInjBlk);
+    if (gRev != null && gBlk != null && gRev > gBlk) {
+      showToast("护栏阈值需满足 review <= block");
+      return;
+    }
+    if (iRev != null && iBlk != null && iRev > iBlk) {
+      showToast("注入检测阈值需满足 review <= block");
+      return;
+    }
+    updated.guard = {
+      enabled: strToOptBool(pmGuardEn),
+      review_threshold: gRev,
+      block_threshold: gBlk,
+      injection_enabled: strToOptBool(pmInjEn),
+      injection_review_threshold: iRev,
+      injection_block_threshold: iBlk,
+      ignore_codes: pmGuardIgnore,
+      block_codes: pmGuardBlock,
+      policy_prompt: pmGuardPrompt.trim(),
     };
 
     setPmSaving(true);
@@ -526,6 +595,11 @@ export function PoliciesView() {
                       拦截 {(p.thresholds?.block ?? 0.75).toFixed(2)}
                     </span>
                     <span className="chip">SLA {fmtSlaSecs(p.review_sla_secs)}</span>
+                    {p.strictness && p.strictness !== "standard" && (
+                      <span className="badge accent" style={{ fontSize: 10.5 }}>
+                        {p.strictness === "lenient" ? "宽松" : "严格"} ({p.strictness})
+                      </span>
+                    )}
                   </div>
                   <div className="policy-tags">
                     <span style={{ fontSize: 11, color: "var(--text-3)" }}>词库:</span>
@@ -539,6 +613,42 @@ export function PoliciesView() {
                       <span style={{ fontSize: 11, color: "var(--text-3)" }}>无</span>
                     )}
                   </div>
+                  {p.guard && (
+                    p.guard.enabled === true ||
+                    p.guard.enabled === false ||
+                    p.guard.injection_enabled === false ||
+                    p.guard.injection_enabled === true ||
+                    p.guard.review_threshold != null ||
+                    p.guard.block_threshold != null ||
+                    (p.guard.ignore_codes?.length || 0) > 0 ||
+                    (p.guard.block_codes?.length || 0) > 0 ||
+                    p.guard.policy_prompt?.trim()
+                  ) && (
+                    <div className="policy-tags">
+                      <span style={{ fontSize: 11, color: "var(--text-3)" }}>护栏:</span>
+                      {p.guard.enabled === true && <span className="chip" style={{ fontSize: 10.5 }}>YuFeng开</span>}
+                      {p.guard.enabled === false && <span className="chip" style={{ fontSize: 10.5 }}>YuFeng关</span>}
+                      {(p.guard.review_threshold != null || p.guard.block_threshold != null) && (
+                        <span className="chip mono" style={{ fontSize: 10.5 }}>
+                          {p.guard.review_threshold != null ? p.guard.review_threshold.toFixed(2) : "默认"}/
+                          {p.guard.block_threshold != null ? p.guard.block_threshold.toFixed(2) : "默认"}
+                        </span>
+                      )}
+                      {p.guard.ignore_codes && p.guard.ignore_codes.length > 0 && (
+                        <span className="chip mono" style={{ fontSize: 10.5 }}>
+                          放行 {p.guard.ignore_codes.join(",")}
+                        </span>
+                      )}
+                      {p.guard.block_codes && p.guard.block_codes.length > 0 && (
+                        <span className="chip mono" style={{ fontSize: 10.5 }}>
+                          直拦 {p.guard.block_codes.length}类
+                        </span>
+                      )}
+                      {p.guard.injection_enabled === false && <span className="chip" style={{ fontSize: 10.5 }}>PI关</span>}
+                      {p.guard.injection_enabled === true && <span className="chip" style={{ fontSize: 10.5 }}>PI开</span>}
+                      {p.guard.policy_prompt?.trim() && <span className="chip" style={{ fontSize: 10.5 }}>动态策略</span>}
+                    </div>
+                  )}
                   {isAdmin && (
                     <div
                       className="policy-foot"
@@ -870,7 +980,7 @@ export function PoliciesView() {
           }}
         >
           <div className="modal-card wide">
-            <div className="modal-head" style={{ justifyContent: "space-between" }}>
+            <div className="modal-head" style={{ justifyContent: "space-between", flexShrink: 0, paddingBottom: 10, borderBottom: "1px solid var(--border)", marginBottom: 0 }}>
               <div>
                 <h3>
                   {pmMode === "edit"
@@ -890,18 +1000,29 @@ export function PoliciesView() {
               </button>
             </div>
 
-            {pmMode !== "edit" && (
-              <div className="modal-grid-2" style={{ marginTop: 12 }}>
-                <div className="field">
-                  <label>策略标识 (slug · [a-z0-9_-])</label>
-                  <input
-                    className="mono"
-                    placeholder="如 live_stream"
-                    value={pmSlug}
-                    onChange={(e) => setPmSlug(e.target.value)}
-                  />
+            <div className="modal-body">
+              {pmMode !== "edit" ? (
+                <div className="modal-grid-2" style={{ marginTop: 12 }}>
+                  <div className="field">
+                    <label>策略标识 (slug · [a-z0-9_-])</label>
+                    <input
+                      className="mono"
+                      placeholder="如 live_stream"
+                      value={pmSlug}
+                      onChange={(e) => setPmSlug(e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>策略说明 (description)</label>
+                    <input
+                      placeholder="如 适用于直播间弹幕与封面审核"
+                      value={pmDesc}
+                      onChange={(e) => setPmDesc(e.target.value)}
+                    />
+                  </div>
                 </div>
-                <div className="field">
+              ) : (
+                <div className="field" style={{ marginTop: 12 }}>
                   <label>策略说明 (description)</label>
                   <input
                     placeholder="如 适用于直播间弹幕与封面审核"
@@ -909,39 +1030,49 @@ export function PoliciesView() {
                     onChange={(e) => setPmDesc(e.target.value)}
                   />
                 </div>
-              </div>
-            )}
+              )}
 
-            <div className="modal-grid-2" style={{ marginTop: 12 }}>
-              <div className="field">
-                <label>策略名称 (display_name)</label>
-                <input value={pmDisplay} onChange={(e) => setPmDisplay(e.target.value)} />
+              <div className="modal-grid-2" style={{ marginTop: 12 }}>
+                <div className="field">
+                  <label>策略名称 (display_name)</label>
+                  <input value={pmDisplay} onChange={(e) => setPmDisplay(e.target.value)} />
+                </div>
+                <div className="field">
+                  <label>复核模式 (review_policy)</label>
+                  <select
+                    value={pmRevPolicy}
+                    onChange={(e) => setPmRevPolicy(e.target.value as ReviewPolicy)}
+                  >
+                    <option value="flag_only">纯打标不入队，交上层处理 (flag_only)</option>
+                    <option value="allow_and_review">建议放行并入内置队列 (allow_and_review)</option>
+                    <option value="hold_and_review">建议暂存并入内置队列 (hold_and_review)</option>
+                    <option value="sync_pass">强制标为放行不入队 (sync_pass)</option>
+                    <option value="sync_block">强制标为拦截不入队 (sync_block)</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label>默认多路审核模式 (audit_mode)</label>
+                  <select
+                    value={pmAuditMode}
+                    onChange={(e) => setPmAuditMode(e.target.value as AuditMode)}
+                  >
+                    <option value="fast">极速 (fast · 仅视觉画面)</option>
+                    <option value="balanced">均衡 (balanced · 画面+QR+字幕+轻OCR)</option>
+                    <option value="full">全量 (full · 四路全开+音轨ASR)</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label>默认严格程度 (strictness)</label>
+                  <select
+                    value={pmStrictness}
+                    onChange={(e) => setPmStrictness(e.target.value as Strictness)}
+                  >
+                    <option value="lenient">宽松 (lenient · 灰区直接放行)</option>
+                    <option value="standard">标准 (standard · 保留灰区复核)</option>
+                    <option value="strict">严格 (strict · 灰区直接拦截)</option>
+                  </select>
+                </div>
               </div>
-              <div className="field">
-                <label>复核模式 (review_policy)</label>
-                <select
-                  value={pmRevPolicy}
-                  onChange={(e) => setPmRevPolicy(e.target.value as ReviewPolicy)}
-                >
-                  <option value="flag_only">纯打标不入队，交上层处理 (flag_only)</option>
-                  <option value="allow_and_review">建议放行并入内置队列 (allow_and_review)</option>
-                  <option value="hold_and_review">建议暂存并入内置队列 (hold_and_review)</option>
-                  <option value="sync_pass">强制标为放行不入队 (sync_pass)</option>
-                  <option value="sync_block">强制标为拦截不入队 (sync_block)</option>
-                </select>
-              </div>
-              <div className="field">
-                <label>默认多路审核模式 (audit_mode)</label>
-                <select
-                  value={pmAuditMode}
-                  onChange={(e) => setPmAuditMode(e.target.value as AuditMode)}
-                >
-                  <option value="fast">极速 (fast · 仅视觉画面)</option>
-                  <option value="balanced">均衡 (balanced · 画面+QR+字幕+轻OCR)</option>
-                  <option value="full">全量 (full · 四路全开+音轨ASR)</option>
-                </select>
-              </div>
-            </div>
 
             <div className="modal-grid-3" style={{ marginTop: 10 }}>
               <div className="field">
@@ -1033,7 +1164,108 @@ export function PoliciesView() {
               </div>
             </div>
 
-            <div className="modal-actions" style={{ marginTop: 16, paddingTop: 12, borderTop: "1px solid var(--border)" }}>
+            <div className="modal-section">
+              <div className="modal-section-title">
+                <span>文本安全护栏 (YuFeng-0.6B / PI-CJK)</span>
+                <span style={{ fontSize: 11, color: "var(--text-3)", fontWeight: 400 }}>
+                  按场景覆盖阈值、放行/直拦类别与动态策略，降低误拦截
+                </span>
+              </div>
+              <div className="modal-grid-2">
+                <div className="field">
+                  <label>YuFeng 语义护栏</label>
+                  <select value={pmGuardEn} onChange={(e) => setPmGuardEn(e.target.value as "" | "true" | "false")}>
+                    <option value="">跟随全局系统设置</option>
+                    <option value="true">本场景强制开启</option>
+                    <option value="false">本场景关闭</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label>提示词注入 (PI-CJK)</label>
+                  <select value={pmInjEn} onChange={(e) => setPmInjEn(e.target.value as "" | "true" | "false")}>
+                    <option value="">跟随接口默认</option>
+                    <option value="true">本场景强制开启（适合 LLM/公开发布）</option>
+                    <option value="false">本场景关闭（适合社区/台词防误杀）</option>
+                  </select>
+                </div>
+              </div>
+              <div className="modal-grid-2" style={{ marginTop: 8 }}>
+                <div className="field">
+                  <label>YuFeng 复核阈值 (留空跟随全局)</label>
+                  <input className="tnum" type="number" step="0.01" min="0.01" max="0.99" placeholder="跟随全局" value={pmGuardRev} onChange={(e) => setPmGuardRev(e.target.value)} />
+                </div>
+                <div className="field">
+                  <label>YuFeng 拦截阈值 (留空跟随全局)</label>
+                  <input className="tnum" type="number" step="0.01" min="0.01" max="0.99" placeholder="跟随全局" value={pmGuardBlk} onChange={(e) => setPmGuardBlk(e.target.value)} />
+                </div>
+                <div className="field">
+                  <label>PI-CJK 复核阈值 (留空跟随全局)</label>
+                  <input className="tnum" type="number" step="0.01" min="0.01" max="0.99" placeholder="跟随全局" value={pmInjRev} onChange={(e) => setPmInjRev(e.target.value)} />
+                </div>
+                <div className="field">
+                  <label>PI-CJK 拦截阈值 (留空跟随全局)</label>
+                  <input className="tnum" type="number" step="0.01" min="0.01" max="0.99" placeholder="跟随全局" value={pmInjBlk} onChange={(e) => setPmInjBlk(e.target.value)} />
+                </div>
+              </div>
+              <div style={{ marginTop: 10 }}>
+                <div style={{ fontSize: 11.5, color: "var(--text-2)", marginBottom: 4 }}>
+                  本场景放行类别 (ignore_codes · 概率计入安全分)
+                </div>
+                <div className="check-grid">
+                  {GUARD_RISK_CODES.map(([code, zh]) => (
+                    <label className="check-item" key={`ig-${code}`} style={{ fontSize: 11 }}>
+                      <input
+                        type="checkbox"
+                        checked={pmGuardIgnore.includes(code)}
+                        onChange={() => {
+                          setPmGuardIgnore((prev) =>
+                            prev.includes(code) ? prev.filter((x) => x !== code) : [...prev, code]
+                          );
+                          setPmGuardBlock((prev) => prev.filter((x) => x !== code));
+                        }}
+                      />
+                      <span>{zh} <span className="mono" style={{ opacity: 0.65 }}>{code}</span></span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+              <div style={{ marginTop: 10 }}>
+                <div style={{ fontSize: 11.5, color: "var(--text-2)", marginBottom: 4 }}>
+                  本场景直拦高危类别 (block_codes · 达复核阈值即拦截)
+                </div>
+                <div className="check-grid">
+                  {GUARD_RISK_CODES.map(([code, zh]) => (
+                    <label className="check-item" key={`bk-${code}`} style={{ fontSize: 11 }}>
+                      <input
+                        type="checkbox"
+                        checked={pmGuardBlock.includes(code)}
+                        onChange={() => {
+                          setPmGuardBlock((prev) =>
+                            prev.includes(code) ? prev.filter((x) => x !== code) : [...prev, code]
+                          );
+                          setPmGuardIgnore((prev) => prev.filter((x) => x !== code));
+                        }}
+                      />
+                      <span>{zh} <span className="mono" style={{ opacity: 0.65 }}>{code}</span></span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+              <div className="field" style={{ marginTop: 10 }}>
+                <label>YuFeng 动态策略规则 (policy_prompt · 可选，无需重导 ONNX)</label>
+                <textarea
+                  className="txt-area"
+                  style={{ minHeight: 72, fontSize: 12 }}
+                  placeholder="例如：Domain: medical Q&A. Allow factual discussion of symptoms and medications; block self-harm encouragement and fraud."
+                  value={pmGuardPrompt}
+                  onChange={(e) => setPmGuardPrompt(e.target.value)}
+                />
+              </div>
+            </div>
+
+            </div>
+
+            <div className="modal-actions" style={{ flexShrink: 0, marginTop: 0, paddingTop: 12, borderTop: "1px solid var(--border)" }}>
               <span style={{ fontSize: 11, color: "var(--text-3)" }}>
                 通过 PUT /v2/profiles/:name 持久化并即时生效
               </span>

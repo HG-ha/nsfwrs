@@ -38,5 +38,24 @@
   },
   "cloud_scene": "public_strict",
   "cache_ttl_secs": 43200,
-  "spam_repeat_threshold": 3
+  "spam_repeat_threshold": 3,
+  "guard": {
+    "enabled": true,
+    "review_threshold": 0.2,
+    "block_threshold": 0.65,
+    "injection_enabled": true,
+    "injection_review_threshold": 0.45,
+    "injection_block_threshold": 0.8,
+    "ignore_codes": [],
+    "block_codes": [
+      "cm",
+      "ma",
+      "md",
+      "ter",
+      "dw",
+      "dc",
+      "pc"
+    ],
+    "policy_prompt": "Domain: strict public channel visible to minors. Apply zero tolerance to minor safety, pornography, illegal drugs, weapons, extremism, and clear solicitation."
+  }
 }

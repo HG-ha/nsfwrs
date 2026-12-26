@@ -25,6 +25,22 @@ python3 scripts/export_models.py --models marqo freepik --out-dir model/
 nsfwrs --offline -t freepik --model model/freepik-nsfw-448.onnx --v2 photo.jpg
 ```
 
+## 离线导出 YuFeng 安全护栏 ONNX（`risk_logsumexp`）
+
+[scripts/export_yufeng_onnx.py](../../scripts/export_yufeng_onnx.py) 会将 `Alibaba-AAIG/YuFeng-XGuard-Reason-0.6B` 导出为单次前向 ONNX，使用显式 4D causal+padding mask（绕开 `transformers` `_vmap` 导出限制），输出形状固定为 `[1, 30]`（29 个风险 logit + 全词表 `logsumexp`，共 `120 B` FP32），并在校验 PyTorch 与 ORT 对齐后写入 `guard_meta.json`（含 SHA-256）：
+
+```bash
+python3 scripts/export_yufeng_onnx.py \
+  --hf-repo Alibaba-AAIG/YuFeng-XGuard-Reason-0.6B \
+  --revision <commit-sha> \
+  --license Apache-2.0 \
+  --dtype fp16 \
+  --out-dir models/guard/yufeng-xguard-0.6b-onnx
+```
+
+- 已下载本地权重时可用 `--model-dir /path/to/yufeng-0.6b` 跳过联网下载。
+- 服务端仅接受 `output_mode: "risk_logsumexp"` 格式，不兼容旧版全词表 logits 导出。
+
 ## 测试与检查
 
 ```bash

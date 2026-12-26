@@ -36,6 +36,8 @@
 - **图片**：两级 L1 级联（`i3` → `freepik` / `marqo`）、长图/拼图自适应切块、SHA-256 + dHash 黑白名单、缓存单飞合并、安全解码与 GIF 炸弹防护。
 - **视频**：单次流式 `ffmpeg` 管线、全时长自适应采样、关键帧/场景切换、多轨内嵌字幕（SRT/ASS）、多帧 OCR + 二维码、可选音轨 ASR。
 - **文字与规则**：全角/形近字/零宽/繁转简规范化、`aho-corasick` 拦截/复核/白名单（含短 ASCII 词边界）、正则、200k 滑窗与刷屏检测。
+- **语义安全护栏（可选）**：`YuFeng-XGuard-Reason-0.6B`（`risk_logsumexp` 单次前向 ONNX，29 类风险）+ `prompt-injection-guard-cjk-small`（中/日/韩/英提示词注入检测，CPU 默认 INT8），支持按场景配置 `ignore_codes` / `block_codes` / `policy_prompt` 与滑窗防尾包绕过。
+- **统一严格度（`strictness`）**：所有审核接口均支持 `lenient` / `standard`（默认）/ `strict` 三档最终校验严格度。
 - **音频**：可选 `Qwen3-ASR-0.6B`（纯 Rust CPU 后端 `qwen-asr`，OpenBLAS + ARM64 `NEON`/`DotProd`），转写后复用同一文本规则引擎。
 - **可选 L2 复核**：支持本地 Ollama 或 OpenAI 兼容 VLM 对灰区样本按领域 rubric 复判（禁用重定向、SSRF 防护）。
 - **平台与集群**：多角色鉴权（Argon2 + HttpOnly Cookie + 登录限流）、项目隔离、S3 兼容留痕（MinIO / RustFS / OSS）；默认 SQLite WAL，可选 PG / MySQL / Redis 集群。
@@ -43,8 +45,10 @@
 ## 快速开始
 
 ```bash
-# 1. 下载模型（镜像不含模型；--all 同时拉取 PP-OCRv5 与 Qwen3-ASR-0.6B）
+# 1. 下载模型（镜像不含模型；--all 拉取基础视觉/OCR/ASR，--guard 追加文本安全护栏）
 ./scripts/download_models.sh --vision
+# 追加文本语义护栏与提示词注入检测（默认从 ModelScope 拉取）：
+# ./scripts/download_models.sh --guard
 # 未克隆仓库也可直接下载基础视觉模型：
 # mkdir -p models && curl -fsSL -o models/i3model.onnx \
 #   https://github.com/HG-ha/nsfwrs/raw/main/model/i3model.onnx

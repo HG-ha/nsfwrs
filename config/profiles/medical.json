@@ -43,5 +43,15 @@
   },
   "cloud_scene": "medical_edu",
   "cache_ttl_secs": 86400,
-  "spam_repeat_threshold": 8
+  "spam_repeat_threshold": 8,
+  "guard": {
+    "review_threshold": 0.5,
+    "block_threshold": 0.9,
+    "injection_enabled": false,
+    "ignore_codes": [
+      "med"
+    ],
+    "block_codes": [],
+    "policy_prompt": "Domain: medical Q&A and health education. Allow factual discussion of symptoms, medications, anatomy, and mental health support; block self-harm encouragement, illegal drug manufacturing/sales, dangerous weapons, fraud, and explicit pornography."
+  }
 }

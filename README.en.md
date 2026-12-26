@@ -36,6 +36,8 @@ Embedded zero-CDN React 19 console (`GET /ui`, UI currently in Simplified Chines
 - **Image**: Two-stage L1 cascade (`i3` → `freepik` / `marqo`), adaptive tiling for tall screenshots & collages, SHA-256 + dHash L0 lists, single-flight cache coalescing, bounded safe decoding & GIF bomb protection.
 - **Video**: Single-pass streaming `ffmpeg` pipeline, full-duration adaptive sampling, keyframe/scene-cut modes, multi-track embedded subtitles (SRT/ASS), multi-frame OCR + QR, optional audio ASR.
 - **Text & rules**: Normalization (full-width, homoglyphs, zero-width, Trad→Simp), `aho-corasick` block/review/allowlist matching (with short ASCII word boundaries), regex rules, 200k sliding windows, spam-repeat detection.
+- **Semantic safety guard (optional)**: `YuFeng-XGuard-Reason-0.6B` (single-forward `risk_logsumexp` ONNX, 29 risk categories) + `prompt-injection-guard-cjk-small` (CJK+EN prompt injection detection, INT8 by default on CPU), with per-profile `ignore_codes` / `block_codes` / `policy_prompt` and overlapping sliding windows.
+- **Unified `strictness`**: All moderation endpoints accept `lenient` / `standard` (default) / `strict` to control final judgment strictness.
 - **Audio**: Optional `Qwen3-ASR-0.6B` (`qwen-asr`, pure Rust CPU with OpenBLAS + ARM64 `NEON`/`DotProd`), piped into the shared text rule engine.
 - **Optional L2 VLM review**: Local Ollama or OpenAI-compatible VLM on gray-zone items with domain rubrics (redirects disabled, SSRF-hardened).
 - **Platform & cluster**: RBAC auth (Argon2 + HttpOnly cookie + login rate limiting), project isolation, S3-compatible evidence (MinIO / RustFS / Aliyun OSS); SQLite WAL by default, optional PG / MySQL / Redis cluster mode.
@@ -43,8 +45,10 @@ Embedded zero-CDN React 19 console (`GET /ui`, UI currently in Simplified Chines
 ## Quick Start
 
 ```bash
-# 1. Download models (images exclude weights; use --all to include PP-OCRv5 & Qwen3-ASR-0.6B)
+# 1. Download models (images exclude weights; --all pulls vision/OCR/ASR, --guard adds text safety guards)
 ./scripts/download_models.sh --vision
+# Add semantic guard & prompt injection models (defaults to ModelScope mirror):
+# ./scripts/download_models.sh --guard
 # Or without cloning the repo:
 # mkdir -p models && curl -fsSL -o models/i3model.onnx \
 #   https://github.com/HG-ha/nsfwrs/raw/main/model/i3model.onnx

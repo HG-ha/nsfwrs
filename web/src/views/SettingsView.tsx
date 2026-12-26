@@ -41,6 +41,15 @@ export function SettingsView() {
   const [asrDir, setAsrDir] = useState("");
   const [asrThreads, setAsrThreads] = useState("4");
 
+  const [guardEnabled, setGuardEnabled] = useState(true);
+  const [guardDir, setGuardDir] = useState("");
+  const [guardRevTh, setGuardRevTh] = useState("0.30");
+  const [guardBlkTh, setGuardBlkTh] = useState("0.75");
+  const [injEnabled, setInjEnabled] = useState(true);
+  const [injDir, setInjDir] = useState("");
+  const [injRevTh, setInjRevTh] = useState("0.55");
+  const [injBlkTh, setInjBlkTh] = useState("0.90");
+
   const [revCbUrl, setRevCbUrl] = useState("");
   const [revCbToken, setRevCbToken] = useState("");
   const [clearRevCbToken, setClearRevCbToken] = useState(false);
@@ -86,6 +95,14 @@ export function SettingsView() {
     setOcrDir(s.ocr_model_dir || "");
     setAsrDir(s.asr_model_dir || "");
     setAsrThreads(String(s.asr_threads ?? 4));
+    setGuardEnabled(s.guard_enabled ?? true);
+    setGuardDir(s.guard_model_dir || "");
+    setGuardRevTh(String(s.guard_review_threshold ?? 0.3));
+    setGuardBlkTh(String(s.guard_block_threshold ?? 0.75));
+    setInjEnabled(s.injection_enabled ?? true);
+    setInjDir(s.injection_model_dir || "");
+    setInjRevTh(String(s.injection_review_threshold ?? 0.55));
+    setInjBlkTh(String(s.injection_block_threshold ?? 0.9));
 
     setRevCbUrl(s.review_callback_url || "");
     setRevCbToken("");
@@ -152,6 +169,14 @@ export function SettingsView() {
           asr_enabled: asrEnabled,
           asr_model_dir: asrDir,
           asr_threads: Math.max(1, Math.min(32, Number(asrThreads) || 4)),
+          guard_enabled: guardEnabled,
+          guard_model_dir: guardDir,
+          guard_review_threshold: Math.max(0.01, Math.min(0.99, Number(guardRevTh) || 0.3)),
+          guard_block_threshold: Math.max(0.01, Math.min(0.99, Number(guardBlkTh) || 0.75)),
+          injection_enabled: injEnabled,
+          injection_model_dir: injDir,
+          injection_review_threshold: Math.max(0.01, Math.min(0.99, Number(injRevTh) || 0.55)),
+          injection_block_threshold: Math.max(0.01, Math.min(0.99, Number(injBlkTh) || 0.9)),
           review_callback_url: revCbUrl,
           review_callback_token: revCbToken || undefined,
           clear_review_callback_token: clearRevCbToken,
@@ -281,6 +306,8 @@ export function SettingsView() {
         ["级联链路", cascadeStr],
         ["OCR 引擎", sys.ocr_ready ? `PP-OCRv5 · ${sys.ocr_dict_len} 字 (${(sys.ocr_providers || []).join(", ") || "CPU"})` : "未就绪"],
         ["ASR 引擎", sys.asr_ready ? `${sys.asr_backend} · ${sys.asr_threads} 线程${sys.asr_optimizations?.length ? " · " + sys.asr_optimizations.join("/") : ""}` : "未就绪"],
+        ["YuFeng 护栏", sys.guard_ready ? `${sys.guard_model || "YuFeng-0.6B"} (${sys.guard_device || "-"} · ${(sys.guard_providers || []).join(", ") || "CPU"})` : "未就绪"],
+        ["PI 注入检测", sys.injection_ready ? `${sys.injection_model || "PI-CJK"} (${sys.injection_device || "cpu"} · ${(sys.injection_providers || []).join(", ") || "CPU"})` : "未就绪"],
         ["账号 / 项目数", `${sys.users_count} 账号 · ${sys.projects_count} 项目`],
         ["环境 API Key", sys.env_api_key_set ? "已设置 (NSFWRS_API_KEY)" : "未设置"],
         ["数据库后端", `${sys.db_backend || "sqlite"}${sys.db_clustered ? " · 集群模式" : " · 单机模式"}`],
@@ -480,11 +507,54 @@ export function SettingsView() {
               </div>
             </div>
 
-            {/* Card 4: Webhooks */}
+            {/* Card 4: Text Security Guards */}
             <div className="card">
               <div className="card-head">
                 <div>
-                  <div className="card-title">4. Webhook 回调与云端兜底</div>
+                  <div className="card-title">4. 文本安全护栏（YuFeng-0.6B / 提示词注入）</div>
+                  <div className="card-sub">单次前向 ONNX 语义内容安全分类（29 类风险）与中英提示词注入检测，可用于 LLM 输入/输出与 OCR/ASR 文本</div>
+                </div>
+              </div>
+              <div className="mm-toggle-grid" style={{ gridTemplateColumns: "repeat(2, minmax(0, 1fr))" }}>
+                <div className="mm-toggle-card">
+                  <div className="mm-toggle-top">
+                    <span className="mm-toggle-title">YuFeng-XGuard-0.6B</span>
+                    <span className="switch"><input type="checkbox" checked={guardEnabled} onChange={(e) => setGuardEnabled(e.target.checked)} /><span className="switch-slider" /></span>
+                  </div>
+                  <span className={`badge ${sys?.guard_ready ? "pass" : "muted"}`}>
+                    {sys?.guard_ready ? `就绪 · ${sys.guard_device || "-"} (${(sys.guard_providers || []).map((p) => p.replace("ExecutionProvider", "")).join("/") || "CPU"})` : "未就绪"}
+                  </span>
+                  <div className="mm-toggle-desc">29 类语义安全评分（sec + 28 风险类），自动介入文本/OCR/字幕/ASR</div>
+                </div>
+                <div className="mm-toggle-card">
+                  <div className="mm-toggle-top">
+                    <span className="mm-toggle-title">提示词注入 (PI-CJK)</span>
+                    <span className="switch"><input type="checkbox" checked={injEnabled} onChange={(e) => setInjEnabled(e.target.checked)} /><span className="switch-slider" /></span>
+                  </div>
+                  <span className={`badge ${sys?.injection_ready ? "pass" : "muted"}`}>
+                    {sys?.injection_ready ? `就绪 · ${sys.injection_device || "cpu"} (${sys.injection_model || "PI-CJK"})` : "未就绪"}
+                  </span>
+                  <div className="mm-toggle-desc">ModernBERT 中英间接/直接提示词注入拦截（默认用于 /v2/classify-guard）</div>
+                </div>
+              </div>
+              <div className="settings-grid-2">
+                <div className="field"><label>YuFeng 模型目录</label><input className="mono" value={guardDir} onChange={(e) => setGuardDir(e.target.value)} /></div>
+                <div className="field"><label>PI-CJK 模型目录</label><input className="mono" value={injDir} onChange={(e) => setInjDir(e.target.value)} /></div>
+                <div className="field"><label>YuFeng 复核阈值 (0.01–0.99)</label><input className="tnum" type="number" step="0.01" min="0.01" max="0.99" value={guardRevTh} onChange={(e) => setGuardRevTh(e.target.value)} /></div>
+                <div className="field"><label>YuFeng 拦截阈值 (0.01–0.99)</label><input className="tnum" type="number" step="0.01" min="0.01" max="0.99" value={guardBlkTh} onChange={(e) => setGuardBlkTh(e.target.value)} /></div>
+                <div className="field"><label>PI-CJK 复核阈值 (0.01–0.99)</label><input className="tnum" type="number" step="0.01" min="0.01" max="0.99" value={injRevTh} onChange={(e) => setInjRevTh(e.target.value)} /></div>
+                <div className="field"><label>PI-CJK 拦截阈值 (0.01–0.99)</label><input className="tnum" type="number" step="0.01" min="0.01" max="0.99" value={injBlkTh} onChange={(e) => setInjBlkTh(e.target.value)} /></div>
+              </div>
+              <div className="settings-note" style={{ marginTop: 10 }}>
+                <strong>生效说明：</strong>开关与阈值立即热生效；模型目录变更需重启服务后生效。
+              </div>
+            </div>
+
+            {/* Card 5: Webhooks */}
+            <div className="card">
+              <div className="card-head">
+                <div>
+                  <div className="card-title">5. Webhook 回调与云端兜底</div>
                   <div className="card-sub">人工结单异步回调业务系统，以及可选的云端兜底审核推送</div>
                 </div>
               </div>
@@ -536,11 +606,11 @@ export function SettingsView() {
               </div>
             </div>
 
-            {/* Card 5: Retention & System Info */}
+            {/* Card 6: Retention & System Info */}
             <div className="card">
               <div className="card-head">
                 <div>
-                  <div className="card-title">5. 数据留存、安全与系统信息</div>
+                  <div className="card-title">6. 数据留存、安全与系统信息</div>
                   <div className="card-sub">全局留存周期、登录强制开关以及当前实例与集群只读状态</div>
                 </div>
               </div>

@@ -43,5 +43,13 @@
   },
   "cloud_scene": "gaming_ugc",
   "cache_ttl_secs": 86400,
-  "spam_repeat_threshold": 6
+  "spam_repeat_threshold": 6,
+  "guard": {
+    "review_threshold": 0.45,
+    "block_threshold": 0.85,
+    "injection_enabled": false,
+    "ignore_codes": [],
+    "block_codes": [],
+    "policy_prompt": "Domain: video game community chat and posts. Allow gaming slang, in-game weapons, combat strategies, and quoted villain lines; block real-world violence threats, account scams, cyberattacks, and explicit sexual content."
+  }
 }

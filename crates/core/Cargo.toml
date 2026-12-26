@@ -36,3 +36,4 @@ regex = { workspace = true }
 rust-embed = { version = "8", optional = true }
 once_cell = "1"
 rqrr = "0.11"
+tokenizers = { workspace = true }

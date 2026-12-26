@@ -14,6 +14,7 @@ export type TabId =
 
 export type Decision = "pass" | "review" | "block";
 export type TrustLevel = "new" | "normal" | "trusted";
+export type Strictness = "lenient" | "standard" | "strict";
 export type ReviewPolicy =
   | "flag_only"
   | "allow_and_review"
@@ -107,6 +108,16 @@ export interface HealthResponse {
   asr_backend: string;
   asr_threads: number;
   asr_optimizations: string[];
+  guard_enabled?: boolean;
+  guard_ready?: boolean;
+  guard_model?: string | null;
+  guard_device?: string | null;
+  guard_providers?: string[];
+  injection_enabled?: boolean;
+  injection_ready?: boolean;
+  injection_model?: string | null;
+  injection_device?: string | null;
+  injection_providers?: string[];
   active_jobs: number;
   projects_count: number;
   users_count: number;
@@ -140,6 +151,18 @@ export interface TrustAdjust {
   trusted_block_to_review: boolean;
 }
 
+export interface GuardPolicyConfig {
+  enabled?: boolean | null;
+  review_threshold?: number | null;
+  block_threshold?: number | null;
+  injection_enabled?: boolean | null;
+  injection_review_threshold?: number | null;
+  injection_block_threshold?: number | null;
+  ignore_codes?: string[];
+  block_codes?: string[];
+  policy_prompt?: string;
+}
+
 export interface PolicyProfile {
   name: string;
   display_name: string;
@@ -150,6 +173,7 @@ export interface PolicyProfile {
   wordlists: string[];
   allowlists: string[];
   review_policy?: ReviewPolicy;
+  strictness?: Strictness;
   audit_mode?: AuditMode;
   ocr_max_frames?: number | null;
   review_sla_secs?: number;
@@ -164,6 +188,7 @@ export interface PolicyProfile {
   cloud_scene?: string | null;
   cache_ttl_secs?: number;
   spam_repeat_threshold?: number;
+  guard?: GuardPolicyConfig;
 }
 
 export interface WordlistPack {
@@ -183,6 +208,42 @@ export interface TextHit {
   note?: string;
 }
 
+export interface GuardRiskItem {
+  code: string;
+  label: string;
+  label_zh: string;
+  prob: number;
+  ignored?: boolean;
+}
+
+export interface GuardResult {
+  model: string;
+  safe_prob: number;
+  unsafe_prob: number;
+  raw_unsafe_prob?: number;
+  ignored_codes?: string[];
+  policy_applied?: boolean;
+  top_code: string;
+  top_label: string;
+  top_label_zh: string;
+  top_risks: GuardRiskItem[];
+  decision: string;
+  truncated?: boolean;
+  token_count?: number;
+  elapsed_ms?: number;
+}
+
+export interface InjectionResult {
+  model: string;
+  label: string;
+  injection_prob: number;
+  safe_prob: number;
+  decision: string;
+  truncated?: boolean;
+  token_count?: number;
+  elapsed_ms?: number;
+}
+
 export interface OcrResult {
   ocr_enabled?: boolean;
   qr_enabled?: boolean;
@@ -193,6 +254,7 @@ export interface OcrResult {
   text_risk_score?: number;
   hits?: TextHit[];
   suppressed_hits?: TextHit[];
+  guard_result?: GuardResult | null;
   scan_ms?: number;
   frame_time?: number;
   frames_requested?: number;
@@ -216,6 +278,7 @@ export interface SubtitleResult {
   text_decision?: string;
   text_risk_score?: number;
   hits?: TextHit[];
+  guard_result?: GuardResult | null;
   matched_times?: Array<{ rule: string; snippet: string; time: number }>;
 }
 
@@ -230,6 +293,7 @@ export interface AudioResult {
   text_risk_score?: number;
   hits?: TextHit[];
   suppressed_hits?: TextHit[];
+  guard_result?: GuardResult | null;
   asr_elapsed_ms?: number;
   asr_encode_ms?: number;
   asr_decode_ms?: number;
@@ -282,6 +346,8 @@ export interface ClassifyResult {
   risk_score: number;
   l1_risk_score?: number;
   decision: string;
+  raw_decision?: string;
+  strictness?: Strictness;
   action: string;
   review_policy?: string;
   audit_mode?: string;
@@ -322,6 +388,8 @@ export interface ClassifyResult {
   recent_dup_count?: number;
   hits?: TextHit[];
   suppressed_hits?: TextHit[];
+  guard_result?: GuardResult | null;
+  injection_result?: InjectionResult | null;
   has_audio?: boolean;
   transcript?: string;
   language?: string;
@@ -384,6 +452,8 @@ export interface AuditLogEntry {
   profile: string;
   trust_level: string;
   decision: string;
+  raw_decision?: string;
+  strictness?: Strictness;
   action: string;
   l1_decision?: string | null;
   risk_score: number;
@@ -509,6 +579,14 @@ export interface SystemSettings {
   asr_enabled: boolean;
   asr_model_dir: string;
   asr_threads: number;
+  guard_enabled?: boolean;
+  guard_model_dir?: string;
+  guard_review_threshold?: number;
+  guard_block_threshold?: number;
+  injection_enabled?: boolean;
+  injection_model_dir?: string;
+  injection_review_threshold?: number;
+  injection_block_threshold?: number;
 }
 
 export interface SettingsSystemInfo {
@@ -540,6 +618,14 @@ export interface SettingsSystemInfo {
   asr_backend: string;
   asr_threads: number;
   asr_optimizations: string[];
+  guard_ready?: boolean;
+  guard_model?: string | null;
+  guard_device?: string | null;
+  guard_providers?: string[];
+  injection_ready?: boolean;
+  injection_model?: string | null;
+  injection_device?: string | null;
+  injection_providers?: string[];
 }
 
 export interface SettingsResponse {

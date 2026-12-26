@@ -75,6 +75,19 @@
 | 音频 ASR（`0.6B`，均为 CPU） | `618.8 ms`（`1.62 QPS`） | `622.7 ms`（`1.57 QPS`） | `1.0×`（同走 CPU） |
 | 文本规则 `c=16` | `1,953 QPS` | `1,999 QPS` | `1.0×` |
 
+## 文本安全护栏实测（DGX Spark GB10，`risk_logsumexp`）
+
+单次前向导出 `YuFeng-XGuard-Reason-0.6B` 改为 `output_mode: "risk_logsumexp"`（仅输出 29 个风险 logit + 全词表 `logsumexp`，共 `120 B` FP32），`prompt-injection-guard-cjk-small` 在 CPU 默认启用 INT8 量化（`model_quantized.onnx`），全部校验通过：
+
+| 指标 | 优化前 | 当前（`v0.3.0`） | 说明 |
+| --- | :---: | :---: | --- |
+| `YuFeng-0.6B` 单次前向（CUDA FP16） | `17.67 ms` | **`15.54 ms`** | GPU→CPU 传输仅 `120 B`（-12%） |
+| `PI-CJK` 推理（CPU，229 MB INT8 vs 563 MB FP32） | `14.03 ms`（FP32） | `18.15 ms`（INT8） | ARM64 无 VNNI，省 ~`333 MB` 内存（可设 `NSFWRS_INJECTION_QUANTIZED=0` 切回 FP32） |
+| `/v2/classify-guard` `default` 并行平均延迟 | — | **`20.51 ms`**（p95 `22.23 ms`） | `YuFeng` + `PI-CJK` 并行 |
+| `/v2/classify-guard` `medical` 缓存策略平均延迟 | — | **`17.62 ms`** | 复用前缀 token 缓存 |
+| 容器内存占用（`nsfwrs:cuda13`，含护栏全开） | `4.164 GiB` | **`3.898 GiB`** | 降 `266 MiB`（GB10 统一内存视图） |
+| 24 路并发突发 + 健康探活 | — | **`24/24 OK`** | `/health` 响应 `12.8 ms`（独立护栏并发信号量） |
+
 ## 部署选型建议
 
 1. **高并发纯视觉 / 视频审核 / 本地 L2 VLM**：直接上 `nsfwrs:cuda13`——并发纯视觉吞吐提升 **8.8×**（`181.6 QPS`），纯视觉视频提速 **5.5×**（`363 ms`）。

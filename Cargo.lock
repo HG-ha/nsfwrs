@@ -1770,7 +1770,7 @@ dependencies = [
 
 [[package]]
 name = "nsfwrs"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "aho-corasick",
  "dirs",
@@ -1795,7 +1795,7 @@ dependencies = [
 
 [[package]]
 name = "nsfwrs-api"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "argon2",
  "axum",
@@ -1820,7 +1820,7 @@ dependencies = [
 
 [[package]]
 name = "nsfwrs-cli"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "clap",
  "nsfwrs",

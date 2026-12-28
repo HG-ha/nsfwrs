@@ -395,8 +395,8 @@ fn builtin_wordlists() -> HashMap<String, (Vec<String>, Vec<String>, Vec<String>
     m
 }
 
-fn is_short_ascii_word(w: &str) -> bool {
-    w.is_ascii() && w.len() <= 4
+fn requires_ascii_word_boundary(w: &str) -> bool {
+    w.is_ascii() && !w.is_empty()
 }
 
 fn has_original_ascii_word_boundary(norm: &NormalizedText, start: usize, end: usize) -> bool {
@@ -784,7 +784,7 @@ impl TextModerator {
                 let Some(ref ac) = matcher.ac else { continue };
                 for m in ac.find_overlapping_iter(&norm.compact) {
                     let word = &matcher.words[m.pattern().as_usize()];
-                    if is_short_ascii_word(word)
+                    if requires_ascii_word_boundary(word)
                         && !has_original_ascii_word_boundary(&norm, m.start(), m.end())
                     {
                         continue;
@@ -1068,6 +1068,33 @@ mod tests {
         assert_eq!(r_local.decision, "block");
         assert!(r_local.hits.iter().any(|h| h.rule == "contact_solicitation"));
         assert!(!r_local.suppressed_hits.is_empty());
+
+        // Long ASCII terms also honor word boundaries (avoid matching inside ordinary words),
+        // while still catching standalone and separator-obfuscated forms.
+        modr.save_pack(
+            "asciitest",
+            &["raping".into(), "coons".into()],
+            &["heroin".into(), "cialis".into(), "rimming".into(), "twink".into()],
+            &[],
+        )
+        .unwrap();
+        let apacks = vec!["asciitest".into()];
+        let clean_en = modr.classify(
+            "claws scraping sparks; baby raccoons; main heroine; commercialised figurine; brimming blossoms; twinkling stars",
+            &apacks,
+            false,
+            false,
+            0,
+            5,
+        );
+        assert_eq!(clean_en.decision, "pass", "unexpected hits: {:?}", clean_en.hits);
+        assert!(clean_en.hits.is_empty());
+
+        let bad_en = modr.classify("buy h.e.r.o.i.n now", &apacks, false, false, 0, 5);
+        assert!(bad_en.hits.iter().any(|h| h.rule == "heroin"), "{:?}", bad_en.hits);
+        let bad_blk = modr.classify("stop raping people", &apacks, false, false, 0, 5);
+        assert_eq!(bad_blk.decision, "block");
+        assert!(bad_blk.hits.iter().any(|h| h.rule == "raping"));
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

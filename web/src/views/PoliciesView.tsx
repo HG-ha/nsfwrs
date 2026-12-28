@@ -59,6 +59,7 @@ export function PoliciesView() {
     apiFetch,
     profiles,
     loadProfiles,
+    loadWordlistPacks,
     activeProfile,
     setActiveProfile,
     showToast,
@@ -135,6 +136,7 @@ export function PoliciesView() {
   const loadAll = useCallback(
     async (keepPack?: string) => {
       await loadProfiles();
+      await loadWordlistPacks();
       try {
         const r = await apiFetch("/v2/wordlists");
         const d = (await r.json().catch(() => ({}))) as { packs?: WordlistPack[] };
@@ -150,7 +152,7 @@ export function PoliciesView() {
         showToast(`加载词库失败: ${e instanceof Error ? e.message : e}`);
       }
     },
-    [apiFetch, loadProfiles, activePack, hydratePack, showToast]
+    [apiFetch, loadProfiles, loadWordlistPacks, activePack, hydratePack, showToast]
   );
 
   useEffect(() => {
@@ -611,6 +613,16 @@ export function PoliciesView() {
                       ))
                     ) : (
                       <span style={{ fontSize: 11, color: "var(--text-3)" }}>无</span>
+                    )}
+                    {(p.allowlists || []).length > 0 && (
+                      <>
+                        <span style={{ fontSize: 11, color: "var(--text-3)", marginLeft: 4 }}>白:</span>
+                        {p.allowlists.map((w) => (
+                          <span key={`al-${w}`} className="chip mono" style={{ fontSize: 10.5, color: "var(--pass)" }}>
+                            {w === "*" ? "* 全部" : w}
+                          </span>
+                        ))}
+                      </>
                     )}
                   </div>
                   {p.guard && (

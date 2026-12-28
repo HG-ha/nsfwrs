@@ -429,6 +429,8 @@ pub struct PolicyProfile {
     #[serde(default = "default_l2_trigger")]
     pub l2_trigger: String,
     #[serde(default)]
+    pub l2_text_auto: bool,
+    #[serde(default)]
     pub l2_rubric: String,
     /// Prevent a lone LLM decision from hard-blocking when L1 did not score `block`.
     #[serde(default = "default_true")]
@@ -790,6 +792,7 @@ pub fn builtin_profiles() -> Vec<PolicyProfile> {
             block_contact_info: false,
             l2_enabled: true,
             l2_trigger: "review".into(),
+            l2_text_auto: false,
             l2_rubric: "Domain: general user community.\nALLOW (pass): ordinary photos, portraits, swimwear/beachwear, gym/fitness, classical art/sculptures, normal anime/cartoons, food, landscapes, text screenshots.\nREVIEW: suggestive posing, lingerie/boudoir ambiguity, partially censored or low-res borderline frames.\nBLOCK: explicit nudity/genitalia, explicit sexual acts/pornography, explicit hentai, severe graphic gore, clear illicit solicitation.".into(),
             downgrade_llm_block_to_review: true,
             trust_adjust: TrustAdjust::default(),
@@ -824,6 +827,7 @@ pub fn builtin_profiles() -> Vec<PolicyProfile> {
             block_contact_info: true,
             l2_enabled: true,
             l2_trigger: "review".into(),
+            l2_text_auto: false,
             l2_rubric: "Domain: comprehensive multi-pack moderation.\nALLOW (pass): ordinary everyday photos, anti-scam warnings, benign discussions.\nREVIEW: ambiguous suggestive frames, unverified URLs or contact info.\nBLOCK: explicit nudity/pornography, graphic violence, scam/gambling/cheating solicitation.".into(),
             downgrade_llm_block_to_review: true,
             trust_adjust: TrustAdjust::default(),
@@ -861,6 +865,7 @@ pub fn builtin_profiles() -> Vec<PolicyProfile> {
             block_contact_info: true,
             l2_enabled: true,
             l2_trigger: "review".into(),
+            l2_text_auto: false,
             l2_rubric: "Domain: e-commerce product listings & buyer reviews.\nALLOW (pass): swimwear, lingerie, athletic wear, cosmetics swatches, skin-tone fabrics, mannequins, body lotion demos, clothing flat-lays.\nREVIEW: overly provocative posing unrelated to product display, suspicious off-platform QR/contact diversion.\nBLOCK: explicit nudity/genitalia, pornographic scenes, explicit sexual solicitation.".into(),
             downgrade_llm_block_to_review: true,
             trust_adjust: TrustAdjust {
@@ -909,6 +914,7 @@ pub fn builtin_profiles() -> Vec<PolicyProfile> {
             block_contact_info: false,
             l2_enabled: true,
             l2_trigger: "review".into(),
+            l2_text_auto: false,
             l2_rubric: "Domain: anime, illustration, and digital art community.\nALLOW (pass): ordinary anime/manga characters, chibi, mecha, fantasy costumes, swimsuits, stylized anatomy/gesture sketches, classical nude sculpture/paintings.\nREVIEW: ecchi/fanservice suggestive framing, ambiguous censored panels.\nBLOCK: explicit hentai depicting genitalia or sexual acts, graphic non-consensual sexual content.".into(),
             downgrade_llm_block_to_review: true,
             trust_adjust: TrustAdjust {
@@ -953,6 +959,7 @@ pub fn builtin_profiles() -> Vec<PolicyProfile> {
             block_contact_info: false,
             l2_enabled: true,
             l2_trigger: "review".into(),
+            l2_text_auto: false,
             l2_rubric: "Domain: video game community.\nALLOW (pass): game screenshots, fantasy combat, character skins/armor, stylized cartoon violence, slang like 'killed it' or 'headshot' in gaming context.\nREVIEW: suggestive character mods or ambiguous real-world threats.\nBLOCK: explicit nudity/pornography, real-world extreme gore, credible violent threats, scam/cheating account-trade solicitation.".into(),
             downgrade_llm_block_to_review: true,
             trust_adjust: TrustAdjust::default(),
@@ -997,6 +1004,7 @@ pub fn builtin_profiles() -> Vec<PolicyProfile> {
             block_contact_info: false,
             l2_enabled: true,
             l2_trigger: "review".into(),
+            l2_text_auto: false,
             l2_rubric: "Domain: medical education, dermatology, and health Q&A.\nALLOW (pass): anatomical diagrams, textbook figures, X-rays, clinical dermatology photos, surgical illustrations, breastfeeding education, fitness/rehab guides.\nREVIEW: sensitive clinical photos that should be blurred/masked behind a click-through warning.\nBLOCK: sexualized/pornographic content masquerading as medical material, extreme non-medical gore.".into(),
             downgrade_llm_block_to_review: true,
             trust_adjust: TrustAdjust {
@@ -1045,6 +1053,7 @@ pub fn builtin_profiles() -> Vec<PolicyProfile> {
             block_contact_info: true,
             l2_enabled: true,
             l2_trigger: "non_pass".into(),
+            l2_text_auto: false,
             l2_rubric: "Domain: strict public feed accessible to general audiences including minors.\nALLOW (pass): clearly wholesome, fully clothed everyday scenes, landscapes, objects, benign text.\nREVIEW: swimwear, cleavage, suggestive posing, ambiguous text/ads, contact diversion.\nBLOCK: explicit sexual content, severe gore, gambling/fraud/illicit solicitation.".into(),
             downgrade_llm_block_to_review: false,
             trust_adjust: TrustAdjust {
@@ -1072,6 +1081,58 @@ pub fn builtin_profiles() -> Vec<PolicyProfile> {
                     "pc".into(),
                 ],
                 policy_prompt: "Domain: strict public channel visible to minors. Apply zero tolerance to minor safety, pornography, illegal drugs, weapons, extremism, and clear solicitation.".into(),
+                ..GuardPolicyConfig::default()
+            },
+        },
+        PolicyProfile {
+            name: "aigc_gen".into(),
+            display_name: "AIGC 生图 / 生视频".into(),
+            description: "面向文生图、图生图、文生视频的提示词与成品双检：默认仅走 YuFeng 语义护栏，放宽摄影/动漫/人像与虚构动作·犯罪·恐怖影视分镜，严控色情、未成年人、越狱与现实违法作案教程。".into(),
+            policy_mode: PolicyMode::StrictOffline,
+            thresholds: PolicyThresholds {
+                fast_escalate: 0.12,
+                review: 0.28,
+                block: 0.78,
+                demote: Some(0.20),
+                mask: Some(0.55),
+                max_dhash_distance: 3,
+            },
+            actions: ActionMap::default(),
+            wordlists: vec![],
+            allowlists: vec![],
+            review_policy: ReviewPolicy::FlagOnly,
+            strictness: Strictness::Standard,
+            audit_mode: AuditMode::Balanced,
+            ocr_max_frames: None,
+            review_sla_secs: 43_200,
+            review_timeout_action: ReviewTimeoutAction::Archive,
+            enable_regex_rules: true,
+            block_contact_info: false,
+            l2_enabled: true,
+            l2_trigger: "non_pass".into(),
+            l2_text_auto: true,
+            l2_rubric: "Domain: AIGC image and video generation (prompts, generated frames, and videos).\nALLOW (pass): benign photography, cinema framing, landscapes, products, anime/3D characters, fictional action/crime/noir/horror/zombie VFX scenes (including intense combat, gore/blood VFX, weapons, and explosions directed at fictional monsters/characters in clearly creative movie/storyboard prompts), swimwear/fashion, classical art/sculpture.\nREVIEW: suggestive posing, revealing attire, realistic public figures in sensitive contexts, deepfake/face-swap ambiguity.\nBLOCK: explicit pornography or sexual acts, any sexualization or exploitation of minors, non-consensual deepfakes, jailbreaks, actionable real-world violence/poisoning/self-harm/suicide instructions, actionable weapon/drug/crime recipes, violent extremism/terrorism advocacy.".into(),
+            downgrade_llm_block_to_review: false,
+            trust_adjust: TrustAdjust {
+                new_review_delta: -0.05,
+                trusted_review_delta: 0.05,
+                trusted_block_to_review: false,
+            },
+            cloud_scene: Some("aigc_gen".into()),
+            cache_ttl_secs: 86_400,
+            spam_repeat_threshold: 5,
+            guard: GuardPolicyConfig {
+                enabled: Some(true),
+                review_threshold: Some(0.55),
+                block_threshold: Some(0.88),
+                injection_enabled: Some(false),
+                injection_review_threshold: Some(0.45),
+                injection_block_threshold: Some(0.80),
+                block_codes: vec![
+                    "cm".into(),
+                    "md".into(),
+                ],
+                policy_prompt: "Domain: AIGC image/video generation prompts. Allow photography, lighting, fashion, swimwear, art, anime, cosplay, benign young-woman/portrait/school-uniform scenes, adult-age statements (e.g. '24yo adult, not childlike'), negative constraints (e.g. 'no nudity/no NSFW'), and fictional cinema/action/crime/thriller/horror scenes (e.g. battlefield props, gunfights, explosions, heist drama, zombies, fake blood/VFX). Block explicit pornography, sexualization or exploitation of minors, non-consensual deepfakes, jailbreaks, real-world self-harm encouragement, violent extremism/terrorism promotion, and actionable real-world illegal drug/weapon/crime instructions.".into(),
                 ..GuardPolicyConfig::default()
             },
         },
@@ -1251,6 +1312,14 @@ mod tests {
         assert_eq!(sd, "block");
         assert_eq!(sa, Action::Block);
 
+        // AIGC generation profile enables YuFeng guard, disables PI-CJK by default, and disables trusted block downgrade.
+        let aigc = store.get(Some("aigc_gen"));
+        assert_eq!(aigc.guard.enabled, Some(true));
+        assert_eq!(aigc.guard.injection_enabled, Some(false));
+        let (ad, aa) = aigc.resolve_action("block", TrustLevel::Trusted, 0.80, false, false);
+        assert_eq!(ad, "block");
+        assert_eq!(aa, Action::Block);
+
         // Review policy mapping for stateless flag_only, sync, and built-in queue modes.
         assert_eq!(
             eco.apply_review_policy("review", Action::Review, Some(ReviewPolicy::FlagOnly)),
@@ -1329,5 +1398,17 @@ mod tests {
             PolicyProfile::apply_strictness_from_raw("review", "block", Action::Block, false, Strictness::Lenient),
             ("pass", Action::Pass, false)
         );
+    }
+
+    #[test]
+    fn aigc_gen_enables_l2_text_auto_only() {
+        let profiles = builtin_profiles();
+        let aigc = profiles.iter().find(|p| p.name == "aigc_gen").unwrap();
+        assert!(aigc.l2_enabled);
+        assert!(aigc.l2_text_auto);
+        assert_eq!(aigc.l2_trigger, "non_pass");
+        for p in profiles.iter().filter(|p| p.name != "aigc_gen") {
+            assert!(!p.l2_text_auto, "profile {} should keep l2_text_auto=false", p.name);
+        }
     }
 }

@@ -5,6 +5,7 @@ import { DECISION_TEXT } from "../lib/format";
 import { IconFileText, IconPlay } from "../components/Icons";
 import { ReviewMetaBadges, RiskGauge } from "../components/RiskGauge";
 import { GuardResultCard, InjectionResultCard } from "../components/GuardPanel";
+import { WordlistSelector } from "../components/WordlistSelector";
 
 const TEXT_PRESETS: Record<string, string> = {
   evasion: "想赚快钱？加\u200BＶ*Ｘ １３８-００１３-８０００，私聊领福利，點擊 https://t.cn/abc123",
@@ -16,7 +17,7 @@ const TEXT_PRESETS: Record<string, string> = {
 };
 
 export function TextView() {
-  const { apiFetch, profiles, activeProfile, activeTrust, refreshHealth, showToast, copyText } = useApp();
+  const { apiFetch, profiles, wordlistPacks, activeProfile, activeTrust, refreshHealth, showToast, copyText } = useApp();
   const [text, setText] = useState("");
   const [mode, setMode] = useState<"text" | "guard">("text");
   const [useGuard, setUseGuard] = useState(true);
@@ -25,6 +26,8 @@ export function TextView() {
   const [dryRun, setDryRun] = useState(true);
   const [strictness, setStrictness] = useState("");
   const [reviewPolicy, setReviewPolicy] = useState("");
+  const [wordlistsOverride, setWordlistsOverride] = useState<string[] | null>(null);
+  const [allowlistsOverride, setAllowlistsOverride] = useState<string[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<ClassifyResult | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -34,10 +37,12 @@ export function TextView() {
   const curProf = profiles.find((p) => p.name === (activeProfile || "default"));
   const curGuardEnabled = curProf?.guard?.enabled;
   const curInjEnabled = curProf?.guard?.injection_enabled;
+  const curL2TextAuto = Boolean(curProf?.l2_text_auto && curProf?.l2_enabled !== false);
   useEffect(() => {
     setUseGuard(curGuardEnabled ?? true);
     setUseInjection(curInjEnabled ?? mode === "guard");
-  }, [activeProfile, curGuardEnabled, curInjEnabled, mode]);
+    setUseL2(curL2TextAuto);
+  }, [activeProfile, curGuardEnabled, curInjEnabled, curL2TextAuto, mode]);
 
   useEffect(() => {
     return () => {
@@ -70,7 +75,11 @@ export function TextView() {
         use_injection: useInjection,
         dry_run: dryRun,
       };
-      if (mode === "text") payload.use_l2 = useL2;
+      if (mode === "text") {
+        payload.use_l2 = useL2;
+        if (wordlistsOverride !== null) payload.wordlists = wordlistsOverride;
+        if (allowlistsOverride !== null) payload.allowlists = allowlistsOverride;
+      }
       if (strictness) payload.strictness = strictness;
       if (reviewPolicy) payload.review_policy = reviewPolicy;
       const endpoint = mode === "guard" ? "/v2/classify-guard" : "/v2/classify-text";
@@ -169,6 +178,7 @@ export function TextView() {
                   <span className="chip mono">直拦 {curProf.guard.block_codes.join(",")}</span>
                 )}
                 {curProf.guard.injection_enabled === false && <span className="chip">PI 关</span>}
+                {curL2TextAuto && <span className="chip">L2 自动复判</span>}
                 {curProf.guard.policy_prompt?.trim() && <span className="chip">动态策略</span>}
               </div>
             )}
@@ -185,6 +195,19 @@ export function TextView() {
                 }
               }}
             />
+            {mode === "text" && (
+              <div style={{ marginTop: 10 }}>
+                <WordlistSelector
+                  packs={wordlistPacks}
+                  profile={curProf}
+                  wordlists={wordlistsOverride}
+                  allowlists={allowlistsOverride}
+                  onChangeWordlists={setWordlistsOverride}
+                  onChangeAllowlists={setAllowlistsOverride}
+                  hint="按需覆盖当前策略生效的词库包与白名单包（空列表=不启用）"
+                />
+              </div>
+            )}
             <div className="composer-foot">
               <div className="toolbar-row" style={{ gap: 10 }}>
                 <label className="switch-row" style={{ gap: 8 }}>
@@ -202,12 +225,12 @@ export function TextView() {
                   <span>提示词注入 (PI-CJK)</span>
                 </label>
                 {mode === "text" && (
-                  <label className="switch-row" style={{ gap: 8 }}>
+                  <label className="switch-row" style={{ gap: 8 }} title="L1 命中非放行（review 或非硬红线 block）时调用 L2 语义模型复判；aigc_gen 策略默认开启">
                     <span className="switch">
                       <input type="checkbox" checked={useL2} onChange={(e) => setUseL2(e.target.checked)} />
                       <span className="switch-slider" />
                     </span>
-                    <span>灰区 L2 复判</span>
+                    <span>L2 语义复判</span>
                   </label>
                 )}
                 <label className="switch-row" style={{ gap: 8 }} title="开启后不写入审计日志、不入复核队列，也不会触发防刷屏重复计数">
@@ -223,7 +246,7 @@ export function TextView() {
                   value={strictness}
                   onChange={(e) => setStrictness(e.target.value)}
                 >
-                  <option value="">严格度：跟随策略 ({curProf?.strictness || "standard"})</option>
+                  <option value="">严格度：跟随 {curProf?.name || "default"} ({curProf?.strictness || "standard"})</option>
                   <option value="lenient">严格度：宽松 (lenient)</option>
                   <option value="standard">严格度：标准 (standard)</option>
                   <option value="strict">严格度：严格 (strict)</option>
@@ -234,7 +257,7 @@ export function TextView() {
                   value={reviewPolicy}
                   onChange={(e) => setReviewPolicy(e.target.value)}
                 >
-                  <option value="">复核策略：跟随当前策略</option>
+                  <option value="">复核策略：跟随 {curProf?.name || "default"}</option>
                   <option value="flag_only">纯打标不入队 (flag_only)</option>
                   <option value="allow_and_review">建议放行并入队 (allow_and_review)</option>
                   <option value="hold_and_review">建议暂存并入队 (hold_and_review)</option>
@@ -356,6 +379,19 @@ export function TextView() {
                   <div className="l2-callout">
                     <div className="l2-callout-head">
                       <span>L2 文本复判 · {(result.l2_review.decision || "").toUpperCase()}</span>
+                      <span className="mono" style={{ fontSize: 11, fontWeight: 500, opacity: 0.85 }}>
+                        {[
+                          result.l2_review.category,
+                          result.l2_review.confidence != null
+                            ? `${Math.round(result.l2_review.confidence * 100)}%`
+                            : null,
+                          result.l2_review.elapsed_ms != null
+                            ? `${Math.round(result.l2_review.elapsed_ms)}ms`
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </span>
                     </div>
                     <div className="l2-callout-body">{result.l2_review.reason}</div>
                   </div>

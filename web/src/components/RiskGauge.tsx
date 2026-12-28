@@ -13,25 +13,24 @@ export function RiskGauge({ risk, decision }: { risk: number; decision: string }
         ? "var(--review)"
         : "var(--pass)";
   return (
-    <div className="gauge">
-      <svg viewBox="0 0 68 68">
-        <circle cx="34" cy="34" r={r} fill="none" stroke="var(--bg-muted)" strokeWidth="5.5" />
+    <div className="gauge-wrap">
+      <svg className="gauge-svg" viewBox="0 0 68 68">
+        <circle className="gauge-track" cx="34" cy="34" r={r} />
         <circle
+          className="gauge-arc"
           cx="34"
           cy="34"
           r={r}
-          fill="none"
           stroke={stroke}
-          strokeWidth="5.5"
-          strokeLinecap="round"
-          strokeDasharray={`${dash.toFixed(1)} ${circ.toFixed(1)}`}
+          strokeDasharray={circ.toFixed(1)}
+          strokeDashoffset={(circ - dash).toFixed(1)}
         />
       </svg>
-      <div className="gauge-center" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 2 }}>
+      <div className="gauge-text">
         <span className="gauge-val" style={{ color: stroke }}>
           {pct.toFixed(1)}%
         </span>
-        <span className="gauge-lbl">RISK</span>
+        <span className="gauge-unit">RISK</span>
       </div>
     </div>
   );

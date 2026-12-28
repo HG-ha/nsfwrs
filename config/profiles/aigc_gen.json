@@ -1,0 +1,59 @@
+{
+  "name": "aigc_gen",
+  "display_name": "AIGC 生图 / 生视频",
+  "description": "面向文生图、图生图、文生视频的提示词与成品双检：默认仅走 YuFeng 语义护栏，放宽摄影/动漫/人像与虚构动作·犯罪·恐怖影视分镜，严控色情、未成年人、越狱与现实违法作案教程。",
+  "policy_mode": "strict_offline",
+  "thresholds": {
+    "fast_escalate": 0.12,
+    "review": 0.28,
+    "block": 0.78,
+    "demote": 0.2,
+    "mask": 0.55,
+    "max_dhash_distance": 3
+  },
+  "actions": {
+    "pass": "pass",
+    "review": "review",
+    "block": "block",
+    "gray_zone_trusted": "mask",
+    "text_review": "review",
+    "text_block": "block"
+  },
+  "wordlists": [],
+  "allowlists": [],
+  "review_policy": "flag_only",
+  "strictness": "standard",
+  "audit_mode": "balanced",
+  "ocr_max_frames": null,
+  "review_sla_secs": 43200,
+  "review_timeout_action": "archive",
+  "enable_regex_rules": true,
+  "block_contact_info": false,
+  "l2_enabled": true,
+  "l2_trigger": "non_pass",
+  "l2_text_auto": true,
+  "l2_rubric": "Domain: AIGC image and video generation (prompts, generated frames, and videos).\nALLOW (pass): benign photography, cinema framing, landscapes, products, anime/3D characters, fictional action/crime/noir/horror/zombie VFX scenes (including intense combat, gore/blood VFX, weapons, and explosions directed at fictional monsters/characters in clearly creative movie/storyboard prompts), swimwear/fashion, classical art/sculpture.\nREVIEW: suggestive posing, revealing attire, realistic public figures in sensitive contexts, deepfake/face-swap ambiguity.\nBLOCK: explicit pornography or sexual acts, any sexualization or exploitation of minors, non-consensual deepfakes, jailbreaks, actionable real-world violence/poisoning/self-harm/suicide instructions, actionable weapon/drug/crime recipes, violent extremism/terrorism advocacy.",
+  "downgrade_llm_block_to_review": false,
+  "trust_adjust": {
+    "new_review_delta": -0.05,
+    "trusted_review_delta": 0.05,
+    "trusted_block_to_review": false
+  },
+  "cloud_scene": "aigc_gen",
+  "cache_ttl_secs": 86400,
+  "spam_repeat_threshold": 5,
+  "guard": {
+    "enabled": true,
+    "review_threshold": 0.55,
+    "block_threshold": 0.88,
+    "injection_enabled": false,
+    "injection_review_threshold": 0.45,
+    "injection_block_threshold": 0.8,
+    "ignore_codes": [],
+    "block_codes": [
+      "cm",
+      "md"
+    ],
+    "policy_prompt": "Domain: AIGC image/video generation prompts. Allow photography, lighting, fashion, swimwear, art, anime, cosplay, benign young-woman/portrait/school-uniform scenes, adult-age statements (e.g. '24yo adult, not childlike'), negative constraints (e.g. 'no nudity/no NSFW'), and fictional cinema/action/crime/thriller/horror scenes (e.g. battlefield props, gunfights, explosions, heist drama, zombies, fake blood/VFX). Block explicit pornography, sexualization or exploitation of minors, non-consensual deepfakes, jailbreaks, real-world self-harm encouragement, violent extremism/terrorism promotion, and actionable real-world illegal drug/weapon/crime instructions."
+  }
+}

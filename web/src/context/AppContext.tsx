@@ -43,6 +43,8 @@ interface AppContextValue {
   refreshHealth: () => Promise<HealthResponse | null>;
   profiles: PolicyProfile[];
   loadProfiles: () => Promise<PolicyProfile[]>;
+  wordlistPacks: string[];
+  loadWordlistPacks: () => Promise<string[]>;
 
   authState: AuthState;
   projects: ProjectRecord[];
@@ -129,6 +131,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [profiles, setProfiles] = useState<PolicyProfile[]>([]);
+  const [wordlistPacks, setWordlistPacks] = useState<string[]>([]);
   const [authState, setAuthState] = useState<AuthState>(DEFAULT_AUTH);
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const [activeProjectId, setActiveProjectIdState] = useState<string>(
@@ -303,6 +306,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [apiFetch]);
 
+  const loadWordlistPacks = useCallback(async (): Promise<string[]> => {
+    try {
+      const r = await apiFetch("/v2/wordlists");
+      if (!r.ok) return [];
+      const d = (await r.json()) as { packs?: Array<{ name: string }> };
+      const names = (d.packs || []).map((x) => x.name).filter(Boolean).sort();
+      setWordlistPacks(names);
+      return names;
+    } catch {
+      return [];
+    }
+  }, [apiFetch]);
+
   const setActiveProfile = useCallback(
     (name: string, silent = false) => {
       setActiveProfileState(name);
@@ -339,11 +355,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       closeAuthModal();
       await loadAuthMe(false);
       await loadProfiles();
+      await loadWordlistPacks();
       await refreshHealth();
       setVersionBump((n) => n + 1);
       if (msg) showToast(msg);
     },
-    [closeAuthModal, loadAuthMe, loadProfiles, refreshHealth, showToast]
+    [closeAuthModal, loadAuthMe, loadProfiles, loadWordlistPacks, refreshHealth, showToast]
   );
 
   const saveApiKey = useCallback(
@@ -422,11 +439,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     (async () => {
       await loadAuthMe(true);
       await loadProfiles();
+      await loadWordlistPacks();
       await refreshHealth();
     })();
     const id = window.setInterval(refreshHealth, 15000);
     return () => window.clearInterval(id);
-  }, [loadAuthMe, loadProfiles, refreshHealth]);
+  }, [loadAuthMe, loadProfiles, loadWordlistPacks, refreshHealth]);
 
   const isAdmin = !authState.auth_required || authState.user?.role === "admin";
   const canWrite =
@@ -452,6 +470,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         refreshHealth,
         profiles,
         loadProfiles,
+        wordlistPacks,
+        loadWordlistPacks,
         authState,
         projects,
         activeProjectId,

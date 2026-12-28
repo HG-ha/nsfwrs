@@ -182,6 +182,7 @@ export interface PolicyProfile {
   block_contact_info?: boolean;
   l2_enabled?: boolean;
   l2_trigger?: string;
+  l2_text_auto?: boolean;
   l2_rubric?: string;
   downgrade_llm_block_to_review?: boolean;
   trust_adjust?: TrustAdjust;
@@ -305,6 +306,7 @@ export interface AudioResult {
 export interface L2Review {
   decision: string;
   category?: string;
+  confidence?: number;
   reason?: string;
   model?: string;
   elapsed_ms?: number;
@@ -369,6 +371,8 @@ export interface ClassifyResult {
   sha256?: string;
   dhash?: string | null;
   profile?: string;
+  wordlists?: string[];
+  allowlists?: string[];
   project_id?: number;
   project_slug?: string;
   trust_level?: string;

@@ -15,10 +15,9 @@ use crate::error::NsfwError;
 use crate::hash::compute_sha256_file;
 use crate::model_config::Device;
 
-const YUFENG_DEFAULT_MAX_SEQ_LEN: usize = 1024;
-const YUFENG_WINDOW_BYTES: usize = 2_400;
-const YUFENG_OVERLAP_BYTES: usize = 200;
-const YUFENG_DEFAULT_MAX_CHUNKS: usize = 6;
+const YUFENG_DEFAULT_MAX_SEQ_LEN: usize = 2048;
+const YUFENG_OVERLAP_BYTES: usize = 300;
+const YUFENG_DEFAULT_MAX_CHUNKS: usize = 10;
 const YUFENG_MAX_POLICY_BYTES: usize = 2_000;
 const YUFENG_MAX_POLICY_TOKENS: usize = 256;
 const YUFENG_MIN_USER_TOKENS: usize = 64;
@@ -57,6 +56,15 @@ fn yufeng_max_seq_len() -> usize {
 
 fn pi_max_seq_len() -> usize {
     env_usize_clamped("NSFWRS_INJECTION_MAX_SEQ_LEN", 128, 2048, PI_DEFAULT_MAX_SEQ_LEN)
+}
+
+fn yufeng_window_bytes(max_seq_len: usize) -> usize {
+    // Budget ~2.5 UTF-8 bytes per available user token (safe margin for Qwen3 CJK tokenization).
+    max_seq_len
+        .saturating_sub(384)
+        .saturating_mul(5)
+        .saturating_div(2)
+        .clamp(1_000, 10_000)
 }
 
 fn max_guard_chunks() -> usize {
@@ -1104,10 +1112,12 @@ impl YuFengGuardEngine {
 
         let sanitized = sanitize_untrusted_text(trimmed, &self.added_tokens);
         let (prefix_ids, policy_applied) = self.resolve_prefix_ids(policy.dynamic_policy)?;
+        let win_bytes = yufeng_window_bytes(self.max_seq_len);
+        let overlap_bytes = YUFENG_OVERLAP_BYTES.min(win_bytes / 4);
         let (windows, mut truncated) = select_text_windows(
             &sanitized,
-            YUFENG_WINDOW_BYTES,
-            YUFENG_OVERLAP_BYTES,
+            win_bytes,
+            overlap_bytes,
             max_guard_chunks(),
         );
 

@@ -1113,7 +1113,7 @@ async fn docs() -> Json<Value> {
                 "method": "POST",
                 "form": {
                     "image": "file",
-                    "profile": "string, optional (default/ecommerce/anime/gaming/medical/strict_public)",
+                    "profile": "string, optional (default/ecommerce/anime/gaming/medical/strict_public/aigc_gen)",
                     "trust_level": "string, optional (new/normal/trusted)",
                     "tile": "bool, optional",
                     "use_l2": "bool, optional",
@@ -1236,6 +1236,88 @@ async fn classify(
     Err(api_err(StatusCode::BAD_REQUEST, "image is required"))
 }
 
+fn validate_and_normalize_packs(
+    items: Vec<String>,
+    field_name: &str,
+    available: &[nsfwrs::WordlistPackInfo],
+) -> Result<Vec<String>, ApiError> {
+    const MAX_OVERRIDE_PACKS: usize = 32;
+    if items.len() > MAX_OVERRIDE_PACKS {
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            format!("{} 最多指定 {} 个词库包", field_name, MAX_OVERRIDE_PACKS),
+        ));
+    }
+    let mut set = std::collections::BTreeSet::new();
+    for raw in items {
+        let s = raw.trim();
+        if s.is_empty() {
+            continue;
+        }
+        if s == "*" {
+            return Ok(vec!["*".to_string()]);
+        }
+        if !valid_pack_name(s) {
+            return Err(api_err(
+                StatusCode::BAD_REQUEST,
+                format!("{} 包含非法词库包名 '{}'", field_name, s),
+            ));
+        }
+        if !available.iter().any(|p| p.name == s) {
+            return Err(api_err(
+                StatusCode::BAD_REQUEST,
+                format!("{} 引用了不存在的词库包 '{}'", field_name, s),
+            ));
+        }
+        set.insert(s.to_string());
+    }
+    Ok(set.into_iter().collect())
+}
+
+fn parse_pack_list_field(
+    raw: &str,
+    field_name: &str,
+    available: &[nsfwrs::WordlistPackInfo],
+) -> Result<Option<Vec<String>>, ApiError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.eq_ignore_ascii_case("none") {
+        return Ok(Some(Vec::new()));
+    }
+    let items: Vec<String> = if trimmed.starts_with('[') {
+        serde_json::from_str(trimmed).map_err(|e| {
+            api_err(
+                StatusCode::BAD_REQUEST,
+                format!("{} JSON 数组格式无效: {}", field_name, e),
+            )
+        })?
+    } else {
+        trimmed.split(',').map(|s| s.trim().to_string()).collect()
+    };
+    Ok(Some(validate_and_normalize_packs(items, field_name, available)?))
+}
+
+fn pack_cache_token(opt: &Option<Vec<String>>) -> String {
+    match opt {
+        None => "-".to_string(),
+        Some(v) if v.is_empty() => "_none".to_string(),
+        Some(v) => v.join(","),
+    }
+}
+
+fn resolve_active_packs(
+    override_wl: Option<Vec<String>>,
+    override_al: Option<Vec<String>>,
+    profile: &nsfwrs::PolicyProfile,
+) -> (Vec<String>, Vec<String>, bool) {
+    let overridden = override_wl.is_some() || override_al.is_some();
+    let wl = override_wl.unwrap_or_else(|| profile.wordlists.clone());
+    let al = override_al.unwrap_or_else(|| profile.allowlists.clone());
+    (wl, al, overridden)
+}
+
 async fn classify_v2(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthContext>,
@@ -1254,6 +1336,8 @@ async fn classify_v2(
     let mut review_policy_raw: Option<String> = None;
     let mut strictness_raw: Option<String> = None;
     let mut audit_mode_raw: Option<String> = None;
+    let mut wordlists_raw: Option<String> = None;
+    let mut allowlists_raw: Option<String> = None;
     let mut override_ocr: Option<bool> = None;
     let mut override_qr: Option<bool> = None;
     let mut override_guard: Option<bool> = None;
@@ -1304,6 +1388,12 @@ async fn classify_v2(
             "audit_mode" => {
                 audit_mode_raw = Some(read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?);
             }
+            "wordlists" => {
+                wordlists_raw = Some(read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?);
+            }
+            "allowlists" => {
+                allowlists_raw = Some(read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?);
+            }
             "use_ocr" => {
                 let text = read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?;
                 override_ocr = Some(parse_bool(&text, true));
@@ -1345,6 +1435,22 @@ async fn classify_v2(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(&project_default_profile);
     let profile = state.policies.get(Some(profile_key));
+    let (override_wordlists, override_allowlists) = if wordlists_raw.is_some() || allowlists_raw.is_some() {
+        let avail = state.text_mod.list_packs();
+        let wl = match wordlists_raw.as_deref() {
+            Some(raw) => parse_pack_list_field(raw, "wordlists", &avail)?,
+            None => None,
+        };
+        let al = match allowlists_raw.as_deref() {
+            Some(raw) => parse_pack_list_field(raw, "allowlists", &avail)?,
+            None => None,
+        };
+        (wl, al)
+    } else {
+        (None, None)
+    };
+    let (active_wordlists, active_allowlists, packs_overridden) =
+        resolve_active_packs(override_wordlists.clone(), override_allowlists.clone(), &profile);
     let trust = TrustLevel::from_opt_str(trust_raw.as_deref());
     let review_policy_override = ReviewPolicy::from_opt_str(review_policy_raw.as_deref());
     let active_review_policy = review_policy_override.unwrap_or(profile.review_policy);
@@ -1465,7 +1571,7 @@ async fn classify_v2(
 
     // Step 3: L0 Result Cache (scoped by project, flags, and config_version captured before profile/runtime snapshot).
     let cache_key = format!(
-        "p{}:v{}:{}:{}:{}:{}:{}:{}:{}{}{}{}{}{}",
+        "p{}:v{}:{}:{}:{}:{}:{}:{}:{}{}{}{}{}{}{}",
         project_id,
         cfg_ver,
         sha256,
@@ -1480,6 +1586,11 @@ async fn classify_v2(
         match tile { Some(true) => "t1", Some(false) => "t0", None => "ta" },
         if use_l2 { "l1" } else { "l0" },
         if use_cloud { "c1" } else { "c0" },
+        if packs_overridden {
+            format!(":wl={}:al={}", pack_cache_token(&override_wordlists), pack_cache_token(&override_allowlists))
+        } else {
+            String::new()
+        },
     );
     if use_cache {
         let cached_opt: Option<(String, String, f64, String, String)> = if let Some(ref c) = state.cache {
@@ -1849,8 +1960,8 @@ async fn classify_v2(
         if !scan.combined_text.is_empty() {
             let tres = state.text_mod.classify_with_allowlists(
                 &scan.combined_text,
-                &profile.wordlists,
-                &profile.allowlists,
+                &active_wordlists,
+                &active_allowlists,
                 profile.enable_regex_rules,
                 profile.block_contact_info,
                 0,
@@ -1933,22 +2044,28 @@ async fn classify_v2(
     }
 
     // Step 5: Optional L2 VLM with domain-specific rubric & allowlist counter-examples.
+    let l1_combined_risk = combined_risk;
+    let mut img_l2_cleared = false;
     if let (Some(reviewer), Some(bytes)) = (&rt_snap.l2, data_for_l2) {
-        if reviewer.should_escalate_with_trigger(&working_decision, Some(&profile.l2_trigger)) {
+        if !ocr_force_block
+            && reviewer.should_escalate_with_trigger(&working_decision, Some(&profile.l2_trigger))
+        {
             job.set_stage("running", "l2-vlm");
             let review = reviewer
                 .review_image_bytes_with_rubric(&bytes, Some(&profile.l2_rubric))
                 .await;
-            let l2_dec = if review.decision == "block"
-                && profile.downgrade_llm_block_to_review
-                && active_strictness != Strictness::Strict
-                && l1_profile_decision != "block"
-            {
-                "review".to_string()
-            } else {
-                review.decision.clone()
-            };
+            let (l2_dec, eff_risk, cleared) = resolve_l2_text_outcome(
+                &working_decision,
+                combined_risk,
+                &review,
+                false,
+                profile.downgrade_llm_block_to_review,
+                active_strictness,
+                l1_profile_decision == "block",
+            );
             working_decision = l2_dec;
+            combined_risk = eff_risk;
+            img_l2_cleared = cleared;
             final_stage = "l2-vlm".to_string();
             l2_review = Some(review);
         }
@@ -1973,6 +2090,9 @@ async fn classify_v2(
                     })
                     .await;
                 if matches!(cres.decision.as_str(), "pass" | "review" | "block") {
+                    if cres.decision != "pass" {
+                        img_l2_cleared = false;
+                    }
                     working_decision = cres.decision.clone();
                     final_stage = "cloud-webhook".to_string();
                 }
@@ -1983,10 +2103,11 @@ async fn classify_v2(
     }
 
     // Step 7: Trust-level, action mapping, review policy, and final 3-tier strictness.
+    let img_action_risk = if img_l2_cleared { 0.0 } else { combined_risk };
     let (raw_decision, raw_action) = profile.resolve_action_with_strictness(
         &working_decision,
         trust,
-        combined_risk,
+        img_action_risk,
         false,
         ocr_force_block,
         active_strictness,
@@ -2008,6 +2129,8 @@ async fn classify_v2(
         "job_id": job.id(),
         "tiles_checked": l1_result.tiles_checked,
         "l1_profile_decision": l1_profile_decision,
+        "l1_risk_score": l1_combined_risk,
+        "l2_cleared": img_l2_cleared,
         "raw_decision": raw_decision,
         "strictness": active_strictness.as_str(),
         "review_policy": active_review_policy.as_str(),
@@ -2142,6 +2265,8 @@ async fn classify_v2(
         "sha256": sha256,
         "dhash": dhash_hex,
         "profile": profile.name,
+        "wordlists": active_wordlists,
+        "allowlists": active_allowlists,
         "project_id": project_id,
         "project_slug": project_slug,
         "trust_level": trust.as_str(),
@@ -2195,6 +2320,8 @@ struct TextClassifyRequest {
     trust_level: Option<String>,
     strictness: Option<String>,
     review_policy: Option<String>,
+    wordlists: Option<Vec<String>>,
+    allowlists: Option<Vec<String>>,
     use_guard: Option<bool>,
     use_injection: Option<bool>,
     use_l2: Option<bool>,
@@ -2406,6 +2533,78 @@ async fn eval_text_guards(
         injection_failed,
         force_block,
     }
+}
+
+fn can_escalate_text_to_l2(
+    working_decision: &str,
+    deterministic: bool,
+    ge: &GuardEvalOutcome,
+    profile: &PolicyProfile,
+    reviewer: &l2::L2Reviewer,
+) -> bool {
+    let inj_blocked = ge
+        .injection
+        .as_ref()
+        .is_some_and(|i| i.decision == "block");
+    if (deterministic && working_decision == "block") || ge.force_block || inj_blocked {
+        return false;
+    }
+    reviewer.should_escalate_with_trigger(working_decision, Some(&profile.l2_trigger))
+}
+
+fn resolve_l2_text_decision(
+    working_decision: &str,
+    review: &l2::L2ReviewResult,
+    l2_truncated: bool,
+    downgrade_llm_block_to_review: bool,
+    strictness: Strictness,
+    deterministic: bool,
+) -> String {
+    if review.category == "l2_fallback" {
+        return working_decision.to_string();
+    }
+    if l2_truncated && working_decision == "block" && review.decision != "block" {
+        return "block".to_string();
+    }
+    if review.decision == "block"
+        && downgrade_llm_block_to_review
+        && strictness != Strictness::Strict
+        && !deterministic
+    {
+        "review".to_string()
+    } else {
+        review.decision.clone()
+    }
+}
+
+fn resolve_l2_text_outcome(
+    working_decision: &str,
+    l1_risk: f64,
+    review: &l2::L2ReviewResult,
+    l2_truncated: bool,
+    downgrade_llm_block_to_review: bool,
+    strictness: Strictness,
+    deterministic: bool,
+) -> (String, f64, bool) {
+    let dec = resolve_l2_text_decision(
+        working_decision,
+        review,
+        l2_truncated,
+        downgrade_llm_block_to_review,
+        strictness,
+        deterministic,
+    );
+    let cleared = dec == "pass" && review.category != "l2_fallback" && !l2_truncated;
+    let eff_risk = if cleared {
+        if review.confidence > 0.0 {
+            ((1.0 - review.confidence.clamp(0.0, 1.0)) * 10_000.0).round() / 10_000.0
+        } else {
+            0.0
+        }
+    } else {
+        l1_risk
+    };
+    (dec, eff_risk, cleared)
 }
 
 async fn classify_guard(
@@ -2740,6 +2939,20 @@ async fn classify_text(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(&project_default_profile);
     let profile = state.policies.get(Some(profile_key));
+    let (active_wordlists, active_allowlists) = if req.wordlists.is_some() || req.allowlists.is_some() {
+        let avail = state.text_mod.list_packs();
+        let wl = match req.wordlists.clone() {
+            Some(items) => validate_and_normalize_packs(items, "wordlists", &avail)?,
+            None => profile.wordlists.clone(),
+        };
+        let al = match req.allowlists.clone() {
+            Some(items) => validate_and_normalize_packs(items, "allowlists", &avail)?,
+            None => profile.allowlists.clone(),
+        };
+        (wl, al)
+    } else {
+        (profile.wordlists.clone(), profile.allowlists.clone())
+    };
     let trust = TrustLevel::from_opt_str(req.trust_level.as_deref());
     let review_policy_override = ReviewPolicy::from_opt_str(req.review_policy.as_deref());
     let active_review_policy = review_policy_override.unwrap_or(profile.review_policy);
@@ -2763,7 +2976,7 @@ async fn classify_text(
         &profile.name,
         "text-rule",
     );
-    let use_l2 = req.use_l2.unwrap_or(false);
+    let use_l2 = req.use_l2.unwrap_or(profile.l2_text_auto);
     let use_cloud = req.use_cloud.unwrap_or(true);
     let dry_run = req.dry_run.unwrap_or(false);
 
@@ -2875,8 +3088,8 @@ async fn classify_text(
 
     let text_mod = Arc::clone(&state.text_mod);
     let text_for_mod = req.text.clone();
-    let wl = profile.wordlists.clone();
-    let al = profile.allowlists.clone();
+    let wl = active_wordlists.clone();
+    let al = active_allowlists.clone();
     let enable_regex = profile.enable_regex_rules;
     let block_contact = profile.block_contact_info;
     let spam_thr = profile.spam_repeat_threshold;
@@ -2935,22 +3148,27 @@ async fn classify_text(
         }
     }
     let l1_combined_decision = working_decision.clone();
+    let l1_combined_risk = combined_risk;
+    let mut l2_cleared = false;
     if use_l2 && profile.l2_enabled {
         if let Some(ref reviewer) = rt_snap.l2 {
-            if reviewer.should_escalate_with_trigger(&working_decision, Some(&profile.l2_trigger)) {
-                let review = reviewer
-                    .review_text_with_rubric(&req.text, Some(&profile.l2_rubric))
+            if can_escalate_text_to_l2(&working_decision, text_res.deterministic, &ge, &profile, reviewer) {
+                job.set_stage("running", "l2-vlm-text");
+                let (review, l2_truncated) = reviewer
+                    .review_text_with_rubric_checked(&req.text, Some(&profile.l2_rubric))
                     .await;
-                let l2_dec = if review.decision == "block"
-                    && profile.downgrade_llm_block_to_review
-                    && active_strictness != Strictness::Strict
-                    && !text_res.deterministic
-                {
-                    "review".to_string()
-                } else {
-                    review.decision.clone()
-                };
+                let (l2_dec, eff_risk, cleared) = resolve_l2_text_outcome(
+                    &working_decision,
+                    combined_risk,
+                    &review,
+                    l2_truncated,
+                    profile.downgrade_llm_block_to_review,
+                    active_strictness,
+                    text_res.deterministic,
+                );
                 working_decision = l2_dec;
+                combined_risk = eff_risk;
+                l2_cleared = cleared;
                 stage = "l2-vlm-text".to_string();
                 l2_review = Some(review);
             }
@@ -2976,6 +3194,9 @@ async fn classify_text(
                     })
                     .await;
                 if matches!(cres.decision.as_str(), "pass" | "review" | "block") {
+                    if cres.decision != "pass" {
+                        l2_cleared = false;
+                    }
                     working_decision = cres.decision.clone();
                     stage = "cloud-webhook".to_string();
                 }
@@ -2985,10 +3206,11 @@ async fn classify_text(
         }
     }
 
+    let action_risk = if l2_cleared { 0.0 } else { combined_risk };
     let (raw_decision, raw_action) = profile.resolve_action_with_strictness(
         &working_decision,
         trust,
-        combined_risk,
+        action_risk,
         true,
         text_res.deterministic || ge.force_block,
         active_strictness,
@@ -3013,6 +3235,8 @@ async fn classify_text(
         "guard_unsafe_prob": ge.guard.as_ref().map(|g| g.unsafe_prob),
         "injection_prob": ge.injection.as_ref().map(|i| i.injection_prob),
         "recent_dup_count": recent_dups,
+        "l1_risk_score": l1_combined_risk,
+        "l2_cleared": l2_cleared,
         "raw_decision": raw_decision,
         "strictness": active_strictness.as_str(),
         "review_policy": active_review_policy.as_str(),
@@ -3119,6 +3343,8 @@ async fn classify_text(
         "l2_review": l2_review,
         "cloud_review": cloud_review,
         "profile": profile.name,
+        "wordlists": active_wordlists,
+        "allowlists": active_allowlists,
         "project_id": project_id,
         "project_slug": project_slug,
         "trust_level": trust.as_str(),
@@ -3197,6 +3423,8 @@ async fn classify_video(
     let mut review_policy_raw: Option<String> = None;
     let mut strictness_raw: Option<String> = None;
     let mut audit_mode_raw: Option<String> = None;
+    let mut wordlists_raw: Option<String> = None;
+    let mut allowlists_raw: Option<String> = None;
     let mut override_ocr: Option<bool> = None;
     let mut override_qr: Option<bool> = None;
     let mut override_subtitles: Option<bool> = None;
@@ -3229,6 +3457,12 @@ async fn classify_video(
             }
             "audit_mode" => {
                 audit_mode_raw = Some(read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?);
+            }
+            "wordlists" => {
+                wordlists_raw = Some(read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?);
+            }
+            "allowlists" => {
+                allowlists_raw = Some(read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?);
             }
             "use_ocr" => {
                 let text = read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?;
@@ -3356,6 +3590,22 @@ async fn classify_video(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(&project_default_profile);
     let profile = state.policies.get(Some(profile_key));
+    let (override_wordlists, override_allowlists) = if wordlists_raw.is_some() || allowlists_raw.is_some() {
+        let avail = state.text_mod.list_packs();
+        let wl = match wordlists_raw.as_deref() {
+            Some(raw) => parse_pack_list_field(raw, "wordlists", &avail)?,
+            None => None,
+        };
+        let al = match allowlists_raw.as_deref() {
+            Some(raw) => parse_pack_list_field(raw, "allowlists", &avail)?,
+            None => None,
+        };
+        (wl, al)
+    } else {
+        (None, None)
+    };
+    let (active_wordlists, active_allowlists, _) =
+        resolve_active_packs(override_wordlists.clone(), override_allowlists.clone(), &profile);
     let trust = TrustLevel::from_opt_str(trust_raw.as_deref());
 
     let hash_path = guard.path.clone();
@@ -3525,6 +3775,8 @@ async fn classify_video(
             video_scan::sample_ocr_timestamps(result.metadata.duration, &peak_times, max_ocr_frames);
         let text_mod_early = Arc::clone(&state.text_mod);
         let prof_early = profile.clone();
+        let wl_early = active_wordlists.clone();
+        let al_early = active_allowlists.clone();
         let probe_ocr = media_probe.clone();
         job.set_stage("running", "video-ocr-qr");
         if let Ok(multi) = tokio::task::spawn_blocking(move || {
@@ -3538,8 +3790,8 @@ async fn classify_video(
                 |txt| {
                     let t = text_mod_early.classify_with_allowlists(
                         txt,
-                        &prof_early.wordlists,
-                        &prof_early.allowlists,
+                        &wl_early,
+                        &al_early,
                         prof_early.enable_regex_rules,
                         prof_early.block_contact_info,
                         0,
@@ -3557,8 +3809,8 @@ async fn classify_video(
             if !multi.combined_text.is_empty() {
                 let tres = state.text_mod.classify_with_allowlists(
                     &multi.combined_text,
-                    &profile.wordlists,
-                    &profile.allowlists,
+                    &active_wordlists,
+                    &active_allowlists,
                     profile.enable_regex_rules,
                     profile.block_contact_info,
                     0,
@@ -3617,8 +3869,8 @@ async fn classify_video(
             if !sres.full_text.trim().is_empty() {
                 let tres = state.text_mod.classify_with_allowlists(
                     &sres.full_text,
-                    &profile.wordlists,
-                    &profile.allowlists,
+                    &active_wordlists,
+                    &active_allowlists,
                     profile.enable_regex_rules,
                     profile.block_contact_info,
                     0,
@@ -3692,8 +3944,8 @@ async fn classify_video(
                 if !ares.transcript.trim().is_empty() {
                     let tres = state.text_mod.classify_with_allowlists(
                         &ares.transcript,
-                        &profile.wordlists,
-                        &profile.allowlists,
+                        &active_wordlists,
+                        &active_allowlists,
                         profile.enable_regex_rules,
                         profile.block_contact_info,
                         0,
@@ -3909,6 +4161,8 @@ async fn classify_video(
         obj.insert("audio_result".into(), json!(video_audio_json));
         obj.insert("sha256".into(), json!(sha256));
         obj.insert("profile".into(), json!(profile.name));
+        obj.insert("wordlists".into(), json!(active_wordlists));
+        obj.insert("allowlists".into(), json!(active_allowlists));
         obj.insert("project_id".into(), json!(project_id));
         obj.insert("project_slug".into(), json!(project_slug));
         obj.insert("trust_level".into(), json!(trust.as_str()));
@@ -4818,6 +5072,8 @@ async fn classify_audio(
     let mut trust_raw: Option<String> = None;
     let mut review_policy_raw: Option<String> = None;
     let mut strictness_raw: Option<String> = None;
+    let mut wordlists_raw: Option<String> = None;
+    let mut allowlists_raw: Option<String> = None;
     let mut language: Option<String> = None;
     let mut use_l2 = false;
     let mut use_cloud = true;
@@ -4871,6 +5127,8 @@ async fn classify_audio(
             "trust_level" => trust_raw = Some(read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?),
             "review_policy" => review_policy_raw = Some(read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?),
             "strictness" => strictness_raw = Some(read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?),
+            "wordlists" => wordlists_raw = Some(read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?),
+            "allowlists" => allowlists_raw = Some(read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?),
             "language" => language = Some(read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?),
             "use_l2" => {
                 let v = read_field_text_limited(field, MAX_FORM_FIELD_BYTES).await?;
@@ -4905,6 +5163,22 @@ async fn classify_audio(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(&project_default_profile);
     let profile = state.policies.get(Some(profile_key));
+    let (override_wordlists, override_allowlists) = if wordlists_raw.is_some() || allowlists_raw.is_some() {
+        let avail = state.text_mod.list_packs();
+        let wl = match wordlists_raw.as_deref() {
+            Some(raw) => parse_pack_list_field(raw, "wordlists", &avail)?,
+            None => None,
+        };
+        let al = match allowlists_raw.as_deref() {
+            Some(raw) => parse_pack_list_field(raw, "allowlists", &avail)?,
+            None => None,
+        };
+        (wl, al)
+    } else {
+        (None, None)
+    };
+    let (active_wordlists, active_allowlists, _) =
+        resolve_active_packs(override_wordlists.clone(), override_allowlists.clone(), &profile);
     let trust = TrustLevel::from_opt_str(trust_raw.as_deref());
     let review_policy_override = ReviewPolicy::from_opt_str(review_policy_raw.as_deref());
     let active_review_policy = review_policy_override.unwrap_or(profile.review_policy);
@@ -5046,8 +5320,8 @@ async fn classify_audio(
 
     let text_res = state.text_mod.classify_with_allowlists(
         &ares.transcript,
-        &profile.wordlists,
-        &profile.allowlists,
+        &active_wordlists,
+        &active_allowlists,
         profile.enable_regex_rules,
         profile.block_contact_info,
         0,
@@ -5090,24 +5364,27 @@ async fn classify_audio(
         }
     }
     let l1_combined_decision = working_decision.clone();
+    let mut audio_l2_cleared = false;
 
     if use_l2 && profile.l2_enabled && !ares.transcript.trim().is_empty() {
         if let Some(ref reviewer) = rt_snap.l2 {
-            if reviewer.should_escalate_with_trigger(&working_decision, Some(&profile.l2_trigger)) {
+            if can_escalate_text_to_l2(&working_decision, text_res.deterministic, &ge, &profile, reviewer) {
                 job.set_stage("running", "l2-vlm-audio-text");
-                let review = reviewer
-                    .review_text_with_rubric(&ares.transcript, Some(&profile.l2_rubric))
+                let (review, l2_truncated) = reviewer
+                    .review_text_with_rubric_checked(&ares.transcript, Some(&profile.l2_rubric))
                     .await;
-                let l2_dec = if review.decision == "block"
-                    && profile.downgrade_llm_block_to_review
-                    && active_strictness != Strictness::Strict
-                    && !text_res.deterministic
-                {
-                    "review".to_string()
-                } else {
-                    review.decision.clone()
-                };
+                let (l2_dec, eff_risk, cleared) = resolve_l2_text_outcome(
+                    &working_decision,
+                    combined_risk,
+                    &review,
+                    l2_truncated,
+                    profile.downgrade_llm_block_to_review,
+                    active_strictness,
+                    text_res.deterministic,
+                );
                 working_decision = l2_dec;
+                combined_risk = eff_risk;
+                audio_l2_cleared = cleared;
                 stage = "asr+l2-text".to_string();
                 l2_review = Some(review);
             }
@@ -5133,6 +5410,9 @@ async fn classify_audio(
                     })
                     .await;
                 if matches!(cres.decision.as_str(), "pass" | "review" | "block") {
+                    if cres.decision != "pass" {
+                        audio_l2_cleared = false;
+                    }
                     working_decision = cres.decision.clone();
                     stage = "asr+cloud-webhook".to_string();
                 }
@@ -5142,10 +5422,11 @@ async fn classify_audio(
         }
     }
 
+    let audio_action_risk = if audio_l2_cleared { 0.0 } else { combined_risk };
     let (raw_decision, raw_action) = profile.resolve_action_with_strictness(
         &working_decision,
         trust,
-        combined_risk,
+        audio_action_risk,
         true,
         text_res.deterministic || ge.force_block,
         active_strictness,
@@ -5278,6 +5559,8 @@ async fn classify_audio(
         "l2_review": l2_review,
         "cloud_review": cloud_review,
         "profile": profile.name,
+        "wordlists": active_wordlists,
+        "allowlists": active_allowlists,
         "project_id": project_id,
         "project_slug": project_slug,
         "trust_level": trust.as_str(),
@@ -5297,6 +5580,132 @@ fn ms_since(start: Instant) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_pack_list_validates_and_normalizes() {
+        let avail = vec![
+            nsfwrs::WordlistPackInfo { name: "common".into(), block: vec![], review: vec![], white: vec![] },
+            nsfwrs::WordlistPackInfo { name: "fraud".into(), block: vec![], review: vec![], white: vec![] },
+            nsfwrs::WordlistPackInfo { name: "gaming".into(), block: vec![], review: vec![], white: vec![] },
+        ];
+        assert_eq!(parse_pack_list_field("  ", "wordlists", &avail).unwrap(), None);
+        assert_eq!(parse_pack_list_field("none", "wordlists", &avail).unwrap(), Some(vec![]));
+        assert_eq!(parse_pack_list_field("[]", "wordlists", &avail).unwrap(), Some(vec![]));
+        assert_eq!(
+            parse_pack_list_field("fraud, common, fraud", "wordlists", &avail).unwrap(),
+            Some(vec!["common".into(), "fraud".into()])
+        );
+        assert_eq!(
+            parse_pack_list_field("[\"gaming\",\"common\"]", "wordlists", &avail).unwrap(),
+            Some(vec!["common".into(), "gaming".into()])
+        );
+        assert_eq!(
+            parse_pack_list_field("common,*", "wordlists", &avail).unwrap(),
+            Some(vec!["*".into()])
+        );
+        assert!(parse_pack_list_field("../bad", "wordlists", &avail).is_err());
+        assert!(parse_pack_list_field("missing_pack", "wordlists", &avail).is_err());
+        let too_many: Vec<String> = (0..33).map(|_| "common".to_string()).collect();
+        assert!(validate_and_normalize_packs(too_many, "wordlists", &avail).is_err());
+        assert_eq!(pack_cache_token(&None), "-");
+        assert_eq!(pack_cache_token(&Some(vec![])), "_none");
+        assert_eq!(pack_cache_token(&Some(vec!["common".into(), "fraud".into()])), "common,fraud");
+    }
+
+    #[test]
+    fn resolve_l2_text_decision_guards_fallback_truncation_and_hard_blocks() {
+        let mk = |dec: &str, cat: &str| l2::L2ReviewResult {
+            decision: dec.into(),
+            category: cat.into(),
+            confidence: 0.9,
+            reason: "r".into(),
+            model: None,
+            elapsed_ms: None,
+        };
+        // Fallback never downgrades a block to review.
+        assert_eq!(
+            resolve_l2_text_decision("block", &mk("review", "l2_fallback"), false, false, Strictness::Standard, false),
+            "block"
+        );
+        // Truncated L2 window cannot overturn an L1 block to pass/review.
+        assert_eq!(
+            resolve_l2_text_decision("block", &mk("pass", "fictional_cinema"), true, false, Strictness::Standard, false),
+            "block"
+        );
+        // Full-coverage L2 can overturn a non-hard-line block to pass and lowers effective risk.
+        assert_eq!(
+            resolve_l2_text_outcome("block", 0.9726, &mk("pass", "fictional_cinema"), false, false, Strictness::Standard, false),
+            ("pass".into(), 0.1, true)
+        );
+        assert_eq!(
+            resolve_l2_text_outcome("block", 0.9726, &mk("pass", "fictional_cinema"), true, false, Strictness::Standard, false),
+            ("block".into(), 0.9726, false)
+        );
+        assert_eq!(
+            resolve_l2_text_outcome("block", 0.9726, &mk("review", "l2_fallback"), false, false, Strictness::Standard, false),
+            ("block".into(), 0.9726, false)
+        );
+        // Hard blocks (deterministic, force_block, injection block) never escalate to L2.
+        let reviewer = l2::L2Reviewer::from_params(
+            "http://127.0.0.1:11434/api/chat",
+            "m",
+            "ollama",
+            "review",
+            5,
+            1024,
+        )
+        .unwrap()
+        .unwrap();
+        let mut prof = nsfwrs::policy::builtin_profiles()
+            .into_iter()
+            .find(|p| p.name == "aigc_gen")
+            .unwrap();
+        prof.l2_trigger = "non_pass".into();
+        let empty_ge = GuardEvalOutcome {
+            guard: None,
+            injection: None,
+            decision: "pass",
+            risk_score: 0.0,
+            escalated_tags: Vec::new(),
+            guard_failed: false,
+            injection_failed: false,
+            force_block: false,
+        };
+        assert!(can_escalate_text_to_l2("block", false, &empty_ge, &prof, &reviewer));
+        assert!(!can_escalate_text_to_l2("block", true, &empty_ge, &prof, &reviewer));
+        let fb_ge = GuardEvalOutcome {
+            guard: None,
+            injection: None,
+            decision: "block",
+            risk_score: 0.9,
+            escalated_tags: Vec::new(),
+            guard_failed: false,
+            injection_failed: false,
+            force_block: true,
+        };
+        assert!(!can_escalate_text_to_l2("block", false, &fb_ge, &prof, &reviewer));
+        let inj_ge = GuardEvalOutcome {
+            guard: None,
+            injection: Some(nsfwrs::guard::InjectionResult {
+                model: "pi".into(),
+                label: "injection".into(),
+                injection_prob: 0.95,
+                safe_prob: 0.05,
+                decision: "block".into(),
+                truncated: false,
+                chunks_checked: 1,
+                token_count: 10,
+                elapsed_ms: 1.0,
+            }),
+            decision: "block",
+            risk_score: 0.95,
+            escalated_tags: Vec::new(),
+            guard_failed: false,
+            injection_failed: false,
+            force_block: false,
+        };
+        assert!(!can_escalate_text_to_l2("block", false, &inj_ge, &prof, &reviewer));
+    }
 
     #[tokio::test]
     async fn inflight_guard_delivers_ok_and_clears_on_finish_and_drop() {

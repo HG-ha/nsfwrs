@@ -196,7 +196,7 @@ docker compose -f deploy/docker-compose.cuda.yml up -d
 | `NSFWRS_GUARD_ENABLED` / `NSFWRS_GUARD_DIR` | 开启 YuFeng-0.6B 护栏及目录 | `1` / `/models/guard/yufeng-xguard-0.6b-onnx` |
 | `NSFWRS_GUARD_DEVICE` | YuFeng 推理设备 | 跟随主服务 `NSFWRS_DEVICE` |
 | `NSFWRS_GUARD_REVIEW_THRESHOLD` / `NSFWRS_GUARD_BLOCK_THRESHOLD` | YuFeng 全局复核 / 拦截阈值 | 见系统设置 |
-| `NSFWRS_GUARD_MAX_SEQ_LEN` / `NSFWRS_GUARD_MAX_CHUNKS` | 序列上限（`512..4096`）与滑窗块数上限（`1..16`） | `1024` / `6` |
+| `NSFWRS_GUARD_MAX_SEQ_LEN` / `NSFWRS_GUARD_MAX_CHUNKS` | 序列上限（`512..4096`）与滑窗块数上限（`1..16`；默认覆盖约 `38.9 KB` / `1.3 万` 中文字符） | `2048` / `10` |
 | `NSFWRS_GUARD_INTRA_THREADS` / `NSFWRS_GUARD_CONCURRENCY` | ONNX 线程数与并发许可数 | `clamp(cpu/4,1,4)` / `2` |
 | `NSFWRS_INJECTION_ENABLED` / `NSFWRS_INJECTION_DIR` | 开启 PI-CJK 注入检测及目录 | `1` / `/models/guard/prompt-injection-cjk-small` |
 | `NSFWRS_INJECTION_DEVICE` / `NSFWRS_INJECTION_QUANTIZED` | PI-CJK 设备与 INT8 量化开关（`0` 强制 FP32） | `cpu` / CPU 默认优先 INT8 |

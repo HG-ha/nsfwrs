@@ -27,11 +27,11 @@ nsfwrs --offline --web --host 0.0.0.0 --port 18080
 
 | 接口 | 说明与主要参数 |
 | --- | --- |
-| `POST /v2/classify` | 图片审核（multipart）：`image`, `profile?`, `trust_level?`, `strictness?`, `review_policy?`, `audit_mode?`, `tile?`, `use_ocr?`, `use_qr?`, `use_guard?`, `use_l2?`, `use_cache?`, `use_cloud?` |
-| `POST /v2/classify-text` | 文字审核（JSON）：`{ text, profile?, trust_level?, strictness?, review_policy?, use_guard?, use_injection?, use_l2?, use_cloud?, dry_run? }` |
+| `POST /v2/classify` | 图片审核（multipart）：`image`, `profile?`, `trust_level?`, `strictness?`, `review_policy?`, `wordlists?`, `allowlists?`, `audit_mode?`, `tile?`, `use_ocr?`, `use_qr?`, `use_guard?`, `use_l2?`, `use_cache?`, `use_cloud?` |
+| `POST /v2/classify-text` | 文字审核（JSON）：`{ text, profile?, trust_level?, strictness?, review_policy?, wordlists?, allowlists?, use_guard?, use_injection?, use_l2?, use_cloud?, dry_run? }`（`use_l2` 未传时跟随策略 `l2_text_auto`，`aigc_gen` 默认开启并复判非硬红线 `non_pass`，其余策略默认关闭；确定性词库、`cm`/`md` 强拦、注入拦截及截断/故障回退不会被 L2 覆盖） |
 | `POST /v2/classify-guard` | 语义安全与提示词注入护栏（JSON，请求体上限 `256 KB`）：`{ text, profile?, trust_level?, strictness?, review_policy?, use_guard?, use_injection?, dry_run? }`；显式同时传 `use_guard=false, use_injection=false` 时返回 `200`（`stage: "guard-skipped"`），全局关闭或引擎故障时按 fail-closed 返回 `503`（若另一路已判定 `block` 则优先返回拦截） |
-| `POST /v2/classify-audio` | 音频审核（multipart）：`file`/`audio`, `profile?`, `trust_level?`, `strictness?`, `language?`, `review_policy?`, `use_guard?`, `use_injection?`, `use_l2?`, `use_cloud?`, `dry_run?` |
-| `POST /classify-video` | 视频审核（multipart）：`video`, `profile?`, `trust_level?`, `strictness?`, `review_policy?`, `audit_mode?`, `use_ocr?`, `use_qr?`, `use_guard?`, `use_subtitles?`, `use_asr?`, `fps?`, `max_frames?`, `scene_threshold?`, `keyframes_only?`, `batch_size?`, `top_k?` |
+| `POST /v2/classify-audio` | 音频审核（multipart）：`file`/`audio`, `profile?`, `trust_level?`, `strictness?`, `language?`, `review_policy?`, `wordlists?`, `allowlists?`, `use_guard?`, `use_injection?`, `use_l2?`, `use_cloud?`, `dry_run?` |
+| `POST /classify-video` | 视频审核（multipart）：`video`, `profile?`, `trust_level?`, `strictness?`, `review_policy?`, `wordlists?`, `allowlists?`, `audit_mode?`, `use_ocr?`, `use_qr?`, `use_guard?`, `use_subtitles?`, `use_asr?`, `fps?`, `max_frames?`, `scene_threshold?`, `keyframes_only?`, `batch_size?`, `top_k?` |
 | `POST /classify`、`POST /classify-many` | 兼容旧版接口（`/classify-many` 单次最多 32 张） |
 
 - **严格度（`strictness`）**：全部 5 个审核接口均支持三档取值，直接收敛最终 `decision`（响应同时保留 `raw_decision` 与 `strictness`）：
@@ -43,7 +43,7 @@ nsfwrs --offline --web --host 0.0.0.0 --port 18080
 ## 策略、词库与复核策略
 
 - **接口**：`GET/PUT/DELETE /v2/profiles`、`GET/PUT/DELETE /v2/wordlists`、`POST /v2/admin/reload`。
-- **内置 7 套策略**（`config/profiles/*.json`）：`default`、`all_in_one`、`ecommerce`、`anime`、`gaming`、`medical`、`strict_public`。
+- **内置 8 套策略**（`config/profiles/*.json`）：`default`、`all_in_one`、`ecommerce`、`anime`、`gaming`、`medical`、`strict_public`、`aigc_gen`（AIGC 生图/生视频提示词与成品双检，默认开启 `injection_enabled` 与高危 `block_codes`）。
 - **内置 8 套示例词库包**（`config/wordlists/*.txt`）：`common`、`contraband`、`ecommerce`、`fraud`、`gaming`、`harassment`、`medical`、`politics`。生产合规词库请通过 `NSFWRS_WORDLIST_DIR` 外部挂载。
 - **场景护栏配置（`profile.guard`）**：支持按场景覆盖 `enabled`、`review_threshold`、`block_threshold`、`injection_enabled`、`injection_review_threshold`、`injection_block_threshold`、`ignore_codes`（容忍风险码，概率并回安全类）、`block_codes`（强拦风险码，达到 review 阈值即 `block`）与 `policy_prompt`（动态政策提示词，上限 2000 字节；`ignore_codes` 与 `block_codes` 互斥且不允许 `"sec"`）。
 - **复核策略（`review_policy`）**：

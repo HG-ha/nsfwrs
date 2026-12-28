@@ -5,6 +5,7 @@ import { DECISION_TEXT, fmtBytes } from "../lib/format";
 import { IconMic, IconPlay } from "../components/Icons";
 import { ReviewMetaBadges, RiskGauge } from "../components/RiskGauge";
 import { GuardResultCard, InjectionResultCard } from "../components/GuardPanel";
+import { WordlistSelector } from "../components/WordlistSelector";
 
 function isAudioLikeFile(f: File): boolean {
   return (
@@ -15,7 +16,7 @@ function isAudioLikeFile(f: File): boolean {
 }
 
 export function AudioView() {
-  const { apiFetch, profiles, activeProfile, activeTrust, refreshHealth, showToast, copyText, switchTab } =
+  const { apiFetch, profiles, wordlistPacks, activeProfile, activeTrust, refreshHealth, showToast, copyText, switchTab } =
     useApp();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [file, setFile] = useState<File | null>(null);
@@ -24,6 +25,8 @@ export function AudioView() {
   const [language, setLanguage] = useState("auto");
   const [strictness, setStrictness] = useState("");
   const [reviewPolicy, setReviewPolicy] = useState("");
+  const [wordlistsOverride, setWordlistsOverride] = useState<string[] | null>(null);
+  const [allowlistsOverride, setAllowlistsOverride] = useState<string[] | null>(null);
   const [useL2, setUseL2] = useState(false);
   const [useGuard, setUseGuard] = useState(true);
   const [useInjection, setUseInjection] = useState(false);
@@ -103,6 +106,8 @@ export function AudioView() {
       fd.append("trust_level", activeTrust || "normal");
       if (strictness) fd.append("strictness", strictness);
       if (reviewPolicy) fd.append("review_policy", reviewPolicy);
+      if (wordlistsOverride !== null) fd.append("wordlists", JSON.stringify(wordlistsOverride));
+      if (allowlistsOverride !== null) fd.append("allowlists", JSON.stringify(allowlistsOverride));
       fd.append("language", language);
       fd.append("use_guard", String(useGuard));
       fd.append("use_injection", String(useInjection));
@@ -220,7 +225,7 @@ export function AudioView() {
               <div className="field">
                 <label>严格程度 (strictness)</label>
                 <select value={strictness} onChange={(e) => setStrictness(e.target.value)}>
-                  <option value="">跟随策略 ({curProf?.strictness || "standard"})</option>
+                  <option value="">跟随 {curProf?.name || "default"} ({curProf?.strictness || "standard"})</option>
                   <option value="lenient">宽松 (lenient · 灰区直接放行)</option>
                   <option value="standard">标准 (standard · 保留灰区复核)</option>
                   <option value="strict">严格 (strict · 灰区直接拦截)</option>
@@ -229,7 +234,7 @@ export function AudioView() {
               <div className="field">
                 <label>复核策略覆盖 (review_policy)</label>
                 <select value={reviewPolicy} onChange={(e) => setReviewPolicy(e.target.value)}>
-                  <option value="">跟随当前策略</option>
+                  <option value="">跟随 {curProf?.name || "default"}</option>
                   <option value="flag_only">纯打标不入队 (flag_only)</option>
                   <option value="allow_and_review">建议放行并入队 (allow_and_review)</option>
                   <option value="hold_and_review">建议暂存并入队 (hold_and_review)</option>
@@ -237,6 +242,18 @@ export function AudioView() {
                   <option value="sync_block">强制标为拦截 (sync_block)</option>
                 </select>
               </div>
+            </div>
+
+            <div style={{ marginTop: 10 }}>
+              <WordlistSelector
+                packs={wordlistPacks}
+                profile={curProf}
+                wordlists={wordlistsOverride}
+                allowlists={allowlistsOverride}
+                onChangeWordlists={setWordlistsOverride}
+                onChangeAllowlists={setAllowlistsOverride}
+                hint="用于 Qwen3-ASR 转写后的文本词库拦截 / 复核 / 白名单消误杀"
+              />
             </div>
 
             <div className="composer-foot">
@@ -260,7 +277,7 @@ export function AudioView() {
                     <input type="checkbox" checked={useL2} onChange={(e) => setUseL2(e.target.checked)} />
                     <span className="switch-slider" />
                   </span>
-                  <span>灰区调用 L2 语义复判</span>
+                  <span>L2 语义复判</span>
                 </label>
                 <label className="switch-row" style={{ gap: 8 }} title="开启后不写入审计日志、不入复核队列，也不会触发刷屏计数">
                   <span className="switch">
@@ -428,9 +445,19 @@ export function AudioView() {
                       <div className="l2-callout">
                         <div className="l2-callout-head">
                           <span>L2 复判 · {(result.l2_review.decision || "").toUpperCase()}</span>
-                          {result.l2_review.category && (
-                            <span className="mono tnum" style={{ fontSize: 11 }}>{result.l2_review.category}</span>
-                          )}
+                          <span className="mono tnum" style={{ fontSize: 11, fontWeight: 500, opacity: 0.85 }}>
+                            {[
+                              result.l2_review.category,
+                              result.l2_review.confidence != null
+                                ? `${Math.round(result.l2_review.confidence * 100)}%`
+                                : null,
+                              result.l2_review.elapsed_ms != null
+                                ? `${Math.round(result.l2_review.elapsed_ms)}ms`
+                                : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </span>
                         </div>
                         <div className="l2-callout-body">{result.l2_review.reason || ""}</div>
                       </div>

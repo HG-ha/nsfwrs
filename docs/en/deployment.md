@@ -196,7 +196,7 @@ Variables use the `NSFWRS_*` prefix (`NSFWARS_*` / `NSFWPY_*` fallbacks remain o
 | `NSFWRS_GUARD_ENABLED` / `NSFWRS_GUARD_DIR` | Enable YuFeng-0.6B guard & directory | `1` / `/models/guard/yufeng-xguard-0.6b-onnx` |
 | `NSFWRS_GUARD_DEVICE` | YuFeng inference device | Follows `NSFWRS_DEVICE` |
 | `NSFWRS_GUARD_REVIEW_THRESHOLD` / `NSFWRS_GUARD_BLOCK_THRESHOLD` | Global YuFeng review / block thresholds | See Settings |
-| `NSFWRS_GUARD_MAX_SEQ_LEN` / `NSFWRS_GUARD_MAX_CHUNKS` | Max seq len (`512..4096`) & sliding-window chunks (`1..16`) | `1024` / `6` |
+| `NSFWRS_GUARD_MAX_SEQ_LEN` / `NSFWRS_GUARD_MAX_CHUNKS` | Max seq len (`512..4096`) & sliding-window chunks (`1..16`; covers ~`38.9 KB` / `13k` CJK chars by default) | `2048` / `10` |
 | `NSFWRS_GUARD_INTRA_THREADS` / `NSFWRS_GUARD_CONCURRENCY` | ONNX intra threads & concurrency permits | `clamp(cpu/4,1,4)` / `2` |
 | `NSFWRS_INJECTION_ENABLED` / `NSFWRS_INJECTION_DIR` | Enable PI-CJK detector & directory | `1` / `/models/guard/prompt-injection-cjk-small` |
 | `NSFWRS_INJECTION_DEVICE` / `NSFWRS_INJECTION_QUANTIZED` | PI-CJK device & INT8 toggle (`0` forces FP32) | `cpu` / prefers INT8 on CPU |

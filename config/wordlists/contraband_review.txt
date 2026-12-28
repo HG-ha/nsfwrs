@@ -134,7 +134,6 @@ testosterone
 地西泮
 尼可刹米
 甲睾酮
-adrenaline
 erythropoietin
 地奈德
 莫达非尼
@@ -159,7 +158,6 @@ diamorphine
 diacetylmorphine
 鸦片
 阿芙蓉
-咖啡因
 cocain
 三唑仑
 美沙酮

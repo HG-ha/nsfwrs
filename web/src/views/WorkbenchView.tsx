@@ -18,6 +18,7 @@ import {
 import { IconCopy, IconFolder, IconTrash, IconUpload } from "../components/Icons";
 import { ReviewMetaBadges, RiskGauge } from "../components/RiskGauge";
 import { CompactGuardSummary } from "../components/GuardPanel";
+import { WordlistSelector } from "../components/WordlistSelector";
 
 function isVideoFile(f: File): boolean {
   return f.type.startsWith("video/") || /\.(mp4|mov|mkv|webm|avi|m4v|flv)$/i.test(f.name);
@@ -463,6 +464,7 @@ export function WorkbenchView() {
     apiFetch,
     health,
     profiles,
+    wordlistPacks,
     activeProfile,
     activeTrust,
     activeTab,
@@ -503,6 +505,8 @@ export function WorkbenchView() {
   const [chAsr, setChAsr] = useState(false);
   const [strictness, setStrictness] = useState("");
   const [reviewPolicy, setReviewPolicy] = useState("");
+  const [wordlistsOverride, setWordlistsOverride] = useState<string[] | null>(null);
+  const [allowlistsOverride, setAllowlistsOverride] = useState<string[] | null>(null);
   const [vidFps, setVidFps] = useState("0.5");
   const [vidMaxFrames, setVidMaxFrames] = useState("40");
   const [vidScene, setVidScene] = useState("");
@@ -606,6 +610,8 @@ export function WorkbenchView() {
     chAsr,
     strictness,
     reviewPolicy,
+    wordlistsOverride,
+    allowlistsOverride,
     vidFps,
     vidMaxFrames,
     vidScene,
@@ -625,6 +631,8 @@ export function WorkbenchView() {
     chAsr,
     strictness,
     reviewPolicy,
+    wordlistsOverride,
+    allowlistsOverride,
     vidFps,
     vidMaxFrames,
     vidScene,
@@ -653,6 +661,8 @@ export function WorkbenchView() {
       fd.append("trust_level", o.activeTrust || "normal");
       if (o.strictness) fd.append("strictness", o.strictness);
       if (o.reviewPolicy) fd.append("review_policy", o.reviewPolicy);
+      if (o.wordlistsOverride !== null) fd.append("wordlists", JSON.stringify(o.wordlistsOverride));
+      if (o.allowlistsOverride !== null) fd.append("allowlists", JSON.stringify(o.allowlistsOverride));
       if (o.auditMode) fd.append("audit_mode", o.auditMode);
       if (o.auditMode === "custom") {
         fd.append("use_ocr", String(o.chOcr));
@@ -1309,7 +1319,7 @@ export function WorkbenchView() {
           <div className="field" style={{ marginTop: 10 }}>
             <label>多路审核模式 (audit_mode)</label>
             <select value={auditMode} onChange={(e) => setAuditMode(e.target.value)}>
-              <option value="">跟随当前策略</option>
+              <option value="">跟随 {currentProf?.name || "default"}</option>
               <option value="fast">极速 (fast · 仅视觉画面)</option>
               <option value="balanced">均衡 (balanced · 画面+QR+字幕+轻OCR)</option>
               <option value="full">全量 (full · 四路全开+音轨ASR)</option>
@@ -1330,7 +1340,7 @@ export function WorkbenchView() {
           <div className="field" style={{ marginTop: 10 }}>
             <label>严格程度 (strictness)</label>
             <select value={strictness} onChange={(e) => setStrictness(e.target.value)}>
-              <option value="">跟随策略 ({currentProf?.strictness || "standard"})</option>
+              <option value="">跟随 {currentProf?.name || "default"} ({currentProf?.strictness || "standard"})</option>
               <option value="lenient">宽松 (lenient · 灰区直接放行)</option>
               <option value="standard">标准 (standard · 保留灰区复核)</option>
               <option value="strict">严格 (strict · 灰区直接拦截)</option>
@@ -1340,13 +1350,25 @@ export function WorkbenchView() {
           <div className="field" style={{ marginTop: 10 }}>
             <label>复核策略覆盖 (review_policy)</label>
             <select value={reviewPolicy} onChange={(e) => setReviewPolicy(e.target.value)}>
-              <option value="">跟随当前策略</option>
+              <option value="">跟随 {currentProf?.name || "default"}</option>
               <option value="flag_only">纯打标不入队 (flag_only)</option>
               <option value="allow_and_review">建议放行并入队 (allow_and_review)</option>
               <option value="hold_and_review">建议暂存并入队 (hold_and_review)</option>
               <option value="sync_pass">强制标为放行 (sync_pass)</option>
               <option value="sync_block">强制标为拦截 (sync_block)</option>
             </select>
+          </div>
+
+          <div style={{ marginTop: 10 }}>
+            <WordlistSelector
+              packs={wordlistPacks}
+              profile={currentProf}
+              wordlists={wordlistsOverride}
+              allowlists={allowlistsOverride}
+              onChangeWordlists={setWordlistsOverride}
+              onChangeAllowlists={setAllowlistsOverride}
+              hint="用于图片 OCR/QR 与视频多帧 OCR/软字幕/音轨 ASR"
+            />
           </div>
 
           <div className="param-grid">
@@ -1570,7 +1592,13 @@ function InspectorContent({
             <div className="l2-callout-head">
               <span>L2 复判 · {l2.decision.toUpperCase()}</span>
               <span className="mono tnum" style={{ fontSize: 11 }}>
-                {l2.category || "-"} · {((l2.confidence ?? 0) * 100).toFixed(0)}%
+                {[
+                  l2.category || "-",
+                  l2.confidence != null ? `${Math.round(l2.confidence * 100)}%` : null,
+                  l2.elapsed_ms != null ? `${Math.round(l2.elapsed_ms)}ms` : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
               </span>
             </div>
             <div className="l2-callout-body">{l2.reason || ""}</div>
